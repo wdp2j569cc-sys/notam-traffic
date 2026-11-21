@@ -30,7 +30,7 @@ jobs:
         run: |
           git fetch -q --depth=1 origin notam-data && git show FETCH_HEAD:notams.json > /tmp/prev.json || echo "직전 수집본 없음"
       - name: NOTAM 받기
-        run: node scripts/fetch-notams.mjs notam-locations.txt /tmp/notams.json
+        run: node scripts/fetch-notams.mjs notam-locations.txt /tmp/notams.json /tmp/prev.json
       - name: notam-data 브랜치에 저장
         run: |
           mkdir /tmp/data && cd /tmp/data
@@ -55,6 +55,6 @@ jobs:
             echo "진단: Variables 탭에 PUSH_TARGETS=$VAR_PT, VAPID_PRIVATE_KEY=$VAR_VK (true면 Secrets 탭이 아니라 Variables 탭에 등록된 것)"
             exit 0
           fi
-          npm i --no-save --no-audit --no-fund web-push@3 >/dev/null
+          npm i --no-save --no-audit --no-fund web-push@3.6.7 >/dev/null
           if [ "${{ inputs.test_push }}" = "true" ]; then node scripts/notify.mjs --test /tmp/prev.json /tmp/notams.json; fi
           node scripts/notify.mjs /tmp/prev.json /tmp/notams.json

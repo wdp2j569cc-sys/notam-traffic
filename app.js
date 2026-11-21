@@ -1,6 +1,6 @@
 /* app.js — 내 주변 NOTAM 본체 (lock.js가 잠금 해제 후 불러옴) */
 'use strict';
-const APP_VER = 'v14';
+const APP_VER = 'v15';
 const VAPID_PUBLIC = 'BAD9VkAR9bCqI_1ssG26vBTq5G4qvh5gfQvUN70rpbKELZG3bid5gG3CsBB01m0A-EpKFjr7HxEpdfzb57w-xno';
 const AIM_URL = 'https://aim.koca.go.kr';
 const AIP_TYPES = {
@@ -23,8 +23,9 @@ const store = {
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 
 function dataUrl() {
+  // ?data= 는 같은 사이트 안의 상대 경로만 허용 (다른 출처의 가짜 목록으로 바꿔치기 방지)
   const custom = new URLSearchParams(location.search).get('data');
-  if (custom) return custom;
+  if (custom && /^[\w./-]+$/.test(custom) && !custom.includes('..') && !custom.startsWith('/')) return custom;
   const h = location.hostname, seg = location.pathname.split('/').filter(Boolean)[0];
   if (h.endsWith('.github.io') && seg) return `https://raw.githubusercontent.com/${h.split('.')[0]}/${seg}/notam-data/notams.json`;
   return 'notams.json';
@@ -162,13 +163,16 @@ function card(x, key) {
   if (x.isNew) b += `<span class="badge b-new">${x.changed ? '변경' : 'NEW'}</span>`;
   if (inside) b += `<span class="badge b-in">${state.mode !== 'ref' ? '현재 위치 포함' : state.ref.kind === 'point' ? '기준점 포함' : '기준과 겹침'}</span>`;
   if (!ns.known) b += '<span class="badge b-unk">시간대 확인 필요</span>';
-  else if (ns.active) b += `<span class="badge b-act">운용 중${ns.until === Infinity ? ' (PERM)' : ' ~' + kstStr(ns.until, ns.until - now > 20 * 3600e3)}</span>`;
+  else if (ns.active) b += `<span class="badge b-act">운용 중${ns.until === Infinity ? (n.est ? ' (종료 미정)' : ' (PERM)') : ' ~' + kstStr(ns.until, ns.until - now > 20 * 3600e3)}</span>`;
   else if (ns.next) b += `<span class="badge b-soon">다음 ${kstStr(ns.next[0])}</span>`;
   else b += '<span class="badge b-off">7일 내 운용 없음</span>';
   if (x.alt.agl) b += '<span class="badge b-agl">AGL</span>';
+  if (n.est && n.end && n.end.getTime() < now) b += '<span class="badge b-unk">예상 종료(EST) 경과 — 유효 여부 확인</span>';
   let dist = '';
   if (inside) dist = '겹침';
   else if (a.basis === 'qcircle' && a.distNm === 0) dist = 'Q원 범위 안';
+  else if (a.basis === 'location') dist = a.distNm === 0 ? '비행장 범위 안' : `${a.distNm < 10 ? a.distNm.toFixed(1) : Math.round(a.distNm)} NM (비행장 기준)`;
+  else if (a.basis === 'unknown') dist = '위치 미상';
   else if (a.distNm != null) {
     const r = refShape(), c = a.center, rp = r.kind === 'point' ? r.pts[0] : null;
     dist = `${a.distNm < 10 ? a.distNm.toFixed(1) : Math.round(a.distNm)} NM` +
@@ -230,11 +234,13 @@ function render() {
     x.changed = x.isNew && x.n.type === 'NOTAMR' && !!x.n.refId && base.ids.has(x.n.refId);
   }
   const wide = res.filter(x => x.rel.basis === 'wide');
-  const local = res.filter(x => x.rel.basis !== 'wide');
+  const unk = res.filter(x => x.rel.basis === 'unknown');
+  const local = res.filter(x => x.rel.basis !== 'wide' && x.rel.basis !== 'unknown');
   const altOut = local.filter(x => !x.altOk);
   const noWin = local.filter(x => x.altOk && x.inWindow === false);
   let main = local.filter(x => x.altOk && x.inWindow !== false);
-  if (state.op) main = main.filter(x => { const s = NEAR.nowState(x.n, now); return !s.known || s.active || (s.next && s.next[0] - now < 3 * 3600e3); });
+  let opHidden = 0;
+  if (state.op) { const all = main.length; main = main.filter(x => { const s = NEAR.nowState(x.n, now); return !s.known || s.active || (s.next && s.next[0] - now < 3 * 3600e3); }); opHidden = all - main.length; }
   const unchecked = main.filter(x => !state.checks[x.key]).length;
   const shown = state.onlyUnchecked ? main.filter(x => !state.checks[x.key]) : main;
   const newCnt = main.filter(x => x.isNew).length;
@@ -242,12 +248,13 @@ function render() {
   $('summary').innerHTML = `표시 <b>${shown.length}</b>건 · 확인 <b>${main.length - unchecked}/${main.length}</b>` +
     (newCnt ? ` · <span style="color:#b388ff">신규·변경 <b>${newCnt}</b></span>` : '') +
     (base ? ` <span class="small">(기준 ${kstStr(new Date(base.t).getTime())} KST)</span>` : '') +
-    (state.onlyUnchecked ? ' · <span class="warn">미확인만</span>' : '') + (state.op ? ' · <b>수행 모드</b>(운용 중·3시간 내 시작)' : '');
+    (state.onlyUnchecked ? ' · <span class="warn">미확인만</span>' : '') + (state.op ? ` · <b>수행 모드</b>(운용 중·3시간 내 시작${opHidden ? `, 나중 운용 ${opHidden}건 숨김` : ''})` : '');
   $('list').innerHTML = shown.length ? shown.map(x => card(x, 'm' + main.indexOf(x))).join('')
     : `<div class="empty">${main.length ? '모든 항목을 확인했습니다.' : `조건(${KIND_KO[ref.kind]} ±${state.radius} NM, 선택 시간, 고도)에 맞는 NOTAM이 없습니다.`}<br><span class="small">수집 대상 ${state.data ? (state.data.locations || []).length : 0}개 위치지시자 기준</span></div>`;
   section('noWin', noWin, '선택 시간대에 운용하지 않는 NOTAM (D항목 기준)', 'n');
   section('altOut', altOut, '시험 고도 범위 밖 NOTAM', 'a');
   section('wide', wide, '광역 NOTAM (FIR·레이더 범위 등)', 'w');
+  section('unk', unk, '위치 확인 필요 NOTAM (좌표 없음 — 원문의 위치를 직접 확인)', 'u');
   renderAip(ref, af);
   renderGone(base, ref, from, to, af, list);
   drawMap(main.map((x, i) => ({ x, key: 'm' + i })));
@@ -259,7 +266,7 @@ function section(id, arr, title, p) {
   $(id + 'Title').textContent = `${title} ${arr.length}건`;
   $(id).innerHTML = arr.map((x, i) => card(x, p + i)).join('');
 }
-function hideSections() { ['noWin', 'altOut', 'wide', 'gone'].forEach(id => $(id + 'Box').hidden = true); }
+function hideSections() { ['noWin', 'altOut', 'wide', 'unk', 'gone'].forEach(id => $(id + 'Box').hidden = true); }
 function renderGone(base, ref, from, to, af, list) {
   if (!base) { $('goneBox').hidden = true; return; }
   const cur = new Set(list.map(NEAR.keyOf));
@@ -275,6 +282,12 @@ function renderFresh() {
   if (!state.data) { el.className = ''; return; }
   const m = (Date.now() - new Date(state.data.updated).getTime()) / 60000;
   const aim = `<a href="${AIM_URL}" target="_blank" rel="noopener">AIM Korea</a>`;
+  const f = state.data.failed || [];
+  if (f.length) {
+    el.className = 'lv2';
+    el.innerHTML = `⚠︎ 최근 수집에서 <b>${esc(f.slice(0, 4).join(', '))}${f.length > 4 ? ` 외 ${f.length - 4}곳` : ''}</b>의 NOTAM을 받지 못했습니다. 이 위치는 직전 수집본(${state.data.reused}건)을 표시 중이며 새로 나오거나 취소된 것이 빠져 있을 수 있습니다. 비행 전 ${aim}에서 확인하세요.` + (m > 35 ? ` (데이터 ${ago(state.data.updated)})` : '');
+    return;
+  }
   if (m > 90) { el.className = 'lv2'; el.innerHTML = `⚠︎ 데이터가 ${ago(state.data.updated)} 것입니다. 이후 발행·취소분이 빠져 있을 수 있습니다. 비행 전 ${aim}에서 최종 확인하세요.`; }
   else if (m > 35) { el.className = 'lv1'; el.innerHTML = `데이터 ${ago(state.data.updated)} · 자동 갱신이 지연되고 있습니다. 비행 전 ${aim} 최종 확인.`; }
   else if (state.op) { el.className = 'lv1'; el.innerHTML = `수행 전 ${aim} 최종 확인 · 데이터 ${ago(state.data.updated)}`; }
@@ -486,12 +499,13 @@ function applyHash(hash) {
   hash = hash || location.hash;
   if (!hash || hash.length < 3 || /^#e=/.test(hash)) return false;
   const q = new URLSearchParams(hash.slice(1));
-  const pts = (q.get('p') || '').split(';').map(s => s.split(',').map(Number)).filter(a => a.length === 2 && a.every(isFinite)).map(([lat, lon]) => ({ lat, lon }));
+  const pts = (q.get('p') || '').split(';').map(s => s.split(',').map(Number)).filter(a => a.length === 2 && a.every(isFinite) && Math.abs(a[0]) <= 90 && Math.abs(a[1]) <= 180).slice(0, 200).map(([lat, lon]) => ({ lat, lon }));
   const k = ['point', 'area', 'route'].includes(q.get('k')) ? q.get('k') : 'point';
   if (pts.length) { state.ref = { kind: k, pts, name: q.get('n') || '공유된 ' + KIND_KO[k] }; state.mode = 'ref'; store.set('nn_ref', state.ref); store.set('nn_mode', 'ref'); }
-  if (q.has('b') && isFinite(+q.get('b'))) { state.radius = +q.get('b'); store.set('nn_radius', state.radius); }
-  if (q.has('f') && q.has('t')) state.win = { h: 'c', from: +q.get('f') * 6e4, to: +q.get('t') * 6e4 };
-  else if (q.has('h')) state.win = { h: +q.get('h') || 0 };
+  if (q.has('b') && [0, 2, 5, 10, 25, 50, 100].includes(+q.get('b'))) { state.radius = +q.get('b'); store.set('nn_radius', state.radius); }
+  const f = +q.get('f') * 6e4, t = +q.get('t') * 6e4;
+  if (q.has('f') && q.has('t') && isFinite(f) && isFinite(t) && t > f && t - f <= 31 * 864e5) state.win = { h: 'c', from: f, to: t };
+  else if (q.has('h') && [0, 6, 24, 72].includes(+q.get('h'))) state.win = { h: +q.get('h') };
   store.set('nn_win', state.win);
   if (q.has('lo')) { state.altLo = q.get('lo'); store.set('nn_altLo', state.altLo); }
   if (q.has('hi')) { state.altHi = q.get('hi'); store.set('nn_altHi', state.altHi); }
@@ -637,7 +651,7 @@ function buildAipLayers() {
       return L.polyline([[a.lat, a.lon], [b.lat, b.lon]], Object.assign({ color: col, weight: 2, opacity: .85 }, opt)).bindPopup(segPopup(r, sg));
     });
     const mid = r.points[Math.floor(r.points.length / 2)];
-    parts.push(L.marker([mid.lat, mid.lon], { opacity: 0, interactive: false, pane: 'aip' }).bindTooltip(r.id, { permanent: true, direction: 'center', className: 'rlabel' }));
+    parts.push(L.marker([mid.lat, mid.lon], { opacity: 0, interactive: false, pane: 'aip' }).bindTooltip(esc(r.id), { permanent: true, direction: 'center', className: 'rlabel' }));
     const fg = L.featureGroup(parts);
     fg.addTo(aipGroups.ROUTE);
     aipShapes['ROUTE|' + r.id] = fg;
@@ -666,11 +680,13 @@ function renderAip(ref, af) {
       extra = esc(x.item.remarks ? x.item.remarks.slice(0, 70) : '');
     }
     const altTag = !altSet ? '' : x.altOk === true ? '<span class="tag" style="background:var(--red);color:#fff">고도 겹침</span>' : x.altOk === false ? '<span class="tag" style="background:var(--line);color:var(--dim)">고도 밖</span>' : '<span class="tag" style="background:var(--org)">고도 확인</span>';
-    return `<div class="aiprow${x.inside && x.type !== 'TMA' ? ' in' : ''}" onclick="focusAip('${x.type}|${esc(x.id).replace(/'/g, "\\'")}')">
+    return `<div class="aiprow${x.inside && x.type !== 'TMA' ? ' in' : ''}" data-k="${esc(x.type + '|' + x.id)}">
       <div><span class="tag" style="background:${tp.col}">${esc(x.type === 'ROUTE' ? '항로' : x.type)}</span>${altTag}<span class="t">${esc(x.name)}</span>${x.item.approx ? ' <span class="small">(경계 근사)</span>' : ''}<br><span class="small">${band}${extra ? ' · ' + extra : ''}</span></div>
       <div class="r">${x.inside ? (x.kind === 'route' ? '통과' : '겹침') : x.distNm.toFixed(1) + ' NM'}</div></div>`;
   }).join('');
 }
+// 목록 클릭은 data-k 속성으로 위임 처리 (문자열을 onclick 코드에 넣지 않음)
+$('aipList').addEventListener('click', e => { const row = e.target.closest('.aiprow'); if (row) focusAip(row.dataset.k); });
 function focusAip(key) {
   const fg = aipShapes[key]; if (!fg || !map) return;
   const type = key.split('|')[0];
@@ -693,7 +709,8 @@ async function loadData() {
     if (!r.ok) throw new Error(r.status === 404 ? '데이터 없음(Actions 실행 전)' : 'HTTP ' + r.status);
     const d = await r.json();
     if (!Array.isArray(d.notams)) throw new Error('형식 오류');
-    state.data = { updated: d.updated, source: d.source, locations: d.locations, notams: d.notams };
+    state.data = { updated: d.updated, source: d.source, locations: d.locations, notams: d.notams,
+      failed: Array.isArray(d.failedLocations) ? d.failedLocations : [], reused: d.reused || 0 };
     state.fetchErr = null;
     store.set('nn_data', state.data);
     if (!state.baseline) setBaseline();

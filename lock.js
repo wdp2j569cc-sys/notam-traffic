@@ -48,16 +48,27 @@
 
   // ───────── 금고 ─────────
   const readJSON = (k, d) => { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } };
-  let key = null, salt = null, data = {}, saveTimer = null, dirty = false;
+  // cur = {key, salt}: 키와 솔트는 항상 한 쌍으로 바꿈 (암호 변경 중 저장돼도 어긋나지 않게)
+  let cur = null, data = {}, saveTimer = null, dirty = false, chain = Promise.resolve(), warned = false;
 
-  async function persist() {
+  /** 저장은 하나씩 순서대로 (늦게 끝난 옛 저장이 새 저장을 덮지 않게) */
+  function persist() {
     clearTimeout(saveTimer); saveTimer = null;
-    if (!key || !dirty) return;
-    dirty = false;
-    const box = await sealWithKey(key, JSON.stringify(data));
-    localStorage.setItem(VAULT, JSON.stringify({ v: 1, iter: ITER, salt: b64(salt), iv: box.iv, ct: box.ct }));
+    chain = chain.then(async () => {
+      if (!cur || !dirty) return;
+      dirty = false;
+      const { key, salt } = cur;
+      const box = await sealWithKey(key, JSON.stringify(data));
+      try {
+        localStorage.setItem(VAULT, JSON.stringify({ v: 1, iter: ITER, salt: b64(salt), iv: box.iv, ct: box.ct }));
+      } catch (e) {
+        dirty = true;
+        if (!warned) { warned = true; alert('저장 공간이 부족해 암호화 저장에 실패했습니다. 오래된 데이터 정리가 필요합니다: ' + e.message); }
+      }
+    }).catch(e => console.error('vault save', e));
+    return chain;
   }
-  function schedule() { dirty = true; clearTimeout(saveTimer); saveTimer = setTimeout(persist, 300); }
+  function schedule() { dirty = true; clearTimeout(saveTimer); saveTimer = setTimeout(persist, 100); }
 
   /** 평문으로 남아 있던 민감 항목을 금고로 옮기고 평문 삭제 */
   function migratePlain() {
@@ -72,26 +83,32 @@
   }
 
   async function createVault(pw) {
-    salt = crypto.getRandomValues(new Uint8Array(16));
-    key = await deriveKey(pw, salt, ITER);
+    const salt = crypto.getRandomValues(new Uint8Array(16));
+    cur = { key: await deriveKey(pw, salt, ITER), salt };
     data = {};
     migratePlain();
     dirty = true; await persist();
   }
   async function unlockVault(pw) {
     const v = readJSON(VAULT, null);
-    salt = unb64(v.salt);
+    const salt = unb64(v.salt);
     const k = await deriveKey(pw, salt, v.iter || ITER);
     const txt = await openWithKey(k, v);   // 암호가 틀리면 여기서 예외
-    key = k; data = JSON.parse(txt);
-    if (migratePlain()) { dirty = true; await persist(); }
+    data = JSON.parse(txt);
+    cur = { key: k, salt };
+    // 예전 반복 횟수로 만든 금고면 현재 값으로 다시 암호화
+    if ((v.iter || ITER) !== ITER) { cur = { key: await deriveKey(pw, salt, ITER), salt }; dirty = true; }
+    if (migratePlain()) dirty = true;
+    if (dirty) await persist();
   }
   async function changePassword(oldPw, newPw) {
     const v = readJSON(VAULT, null);
     const k = await deriveKey(oldPw, unb64(v.salt), v.iter || ITER);
     await openWithKey(k, v); // 현재 암호 확인
-    salt = crypto.getRandomValues(new Uint8Array(16));
-    key = await deriveKey(newPw, salt, ITER);
+    const salt = crypto.getRandomValues(new Uint8Array(16));
+    const key = await deriveKey(newPw, salt, ITER);
+    await chain;                 // 진행 중 저장이 끝난 뒤
+    cur = { key, salt };         // 키·솔트를 한 번에 교체
     dirty = true; await persist();
   }
   function wipe() {

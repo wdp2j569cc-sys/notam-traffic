@@ -111,13 +111,26 @@
     const P = projector(c0[0], c0[1]);
     const R = { kind: ref.kind === 'area' ? 'poly' : ref.kind === 'route' ? 'line' : 'point', pts: ref.pts.map(p => P([p.lat, p.lon])) };
     let best = Infinity, center = null;
-    for (const g of n.geoms) {
+    // "N NM EITHER SIDE OF LINE A-B": 본문 점들을 선으로 보고 반폭 N을 뺌
+    const side = /(\d+(?:\.\d+)?)\s*NM\s+EITHER\s+SIDE\s+OF\s+(?:THE\s+)?LINE/i.exec(n.text || '');
+    const ptsOnly = n.geoms.length > 0 && n.geoms.every(g => g.kind === 'point');
+    if (side && ptsOnly && n.geoms.length >= 2) {
+      const line = n.geoms.map(g => g.center);
+      best = Math.max(0, distShapes(R, { kind: 'line', pts: line.map(P) }) - +side[1]);
+      center = line[0];
+    }
+    if (!(side && ptsOnly && n.geoms.length >= 2)) for (const g of n.geoms) {
       let d;
       if (g.kind === 'polygon') d = distShapes(R, { kind: 'poly', pts: g.pts.map(P) });
       else if (g.kind === 'line') d = distShapes(R, { kind: 'line', pts: g.pts.map(P) });
       else if (g.kind === 'circle') d = Math.max(0, distPtShape(P(g.center), R) - g.radiusNm);
       else d = distPtShape(P(g.center), R);
       if (d < best) { best = d; center = g.center || g.pts[0]; }
+    }
+    // 본문 형상이 점뿐이면(구역 모양을 못 읽은 경우) Q원 거리와 비교해 더 가까운 쪽 사용 — 누락 방지
+    if (center && ptsOnly && !(side && n.geoms.length >= 2) && n.q && n.q.radiusNm && n.q.radiusNm < 999) {
+      const dq = Math.max(0, distPtShape(P([n.q.lat, n.q.lon]), R) - n.q.radiusNm);
+      if (dq < best) return { distNm: dq, basis: n.q.radiusNm >= 50 ? 'wide' : 'qcircle', center: [n.q.lat, n.q.lon] };
     }
     if (center) return { distNm: best, basis: best === 0 ? 'inside' : 'geometry', center };
     if (n.q) {
@@ -126,10 +139,18 @@
       const d = Math.max(0, distPtShape(P([n.q.lat, n.q.lon]), R) - qr);
       return { distNm: d, basis: qr >= 50 ? 'wide' : 'qcircle', center: [n.q.lat, n.q.lon] };
     }
-    return { distNm: null, basis: null, center: null };
+    // 좌표가 전혀 없으면 A) 비행장 위치(반경 5NM 가정)로, 그것도 없으면 '위치 확인 필요'
+    const ad = (n.locations || []).map(l => AIRPORTS[l]).find(Boolean);
+    if (ad) {
+      const d = Math.max(0, distPtShape(P([ad[1], ad[2]]), R) - 5);
+      return { distNm: d, basis: 'location', center: [ad[1], ad[2]] };
+    }
+    return { distNm: null, basis: 'unknown', center: null };
   }
 
   // ───────── D항목 운용 시간대 ─────────
+  /** 종료 시각: C) 가 EST(추정)면 취소·대체 전까지 유효로 보고 끝을 두지 않음 */
+  const endOf = n => (n.end && !n.est ? n.end.getTime() : Infinity);
   const MON = { JAN: 0, FEB: 1, MAR: 2, APR: 3, MAY: 4, JUN: 5, JUL: 6, AUG: 7, SEP: 8, OCT: 9, NOV: 10, DEC: 11 };
   const WD = { SUN: 0, MON: 1, TUE: 2, WED: 3, THU: 4, FRI: 5, SAT: 6 };
   const hm = s => +s.slice(0, 2) * 60 + +s.slice(2);
@@ -142,9 +163,34 @@
   function parseSchedule(d) {
     if (!d) return null;
     const t = String(d).toUpperCase().replace(/[,.]/g, ' ').replace(/\s+/g, ' ').trim();
-    const re = /(\d{2}) (\d{4})-(\d{2}) (\d{4})|(\d{4})-(\d{4})|(JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)|(MON|TUE|WED|THU|FRI|SAT|SUN)(?:-(MON|TUE|WED|THU|FRI|SAT|SUN))?|(\d{1,2})-(\d{1,2})(?!\d)|(\d{1,2})(?!\d)|(H24)|(DAILY|DLY|AND|TO)|(EXC)|(\S+)/g;
+    const re = /(\d{2}) (\d{4})-(\d{2}) (\d{4})|(\d{4})-(\d{4})|(JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)|(MON|TUE|WED|THU|FRI|SAT|SUN)(?:-(MON|TUE|WED|THU|FRI|SAT|SUN))?|(\d{1,2})-(\d{1,2})(?!\d)|(\d{1,2})(?!\d)|(H24)|(DAILY|DLY|AND)|(EXC)|(TO)|(\S+)/g;
     const groups = [], spans = [], exc = { wd: new Set(), days: [] };
-    let month = null, sel = [], times = [], excMode = false, m;
+    let month = null, sel = [], times = [], excMode = false, toPending = false, m;
+    // "MON TO FRI", "20 TO 22": 직전 단일 선택자와 합쳐 범위로. 형식이 맞지 않으면 해석 불가(null)
+    const addSel = s => {
+      const list = excMode ? null : sel;
+      if (toPending) {
+        toPending = false;
+        if (excMode) {
+          if (s.wd) { const prevWd = exc._lastWd; if (prevWd == null) return false; const b = [...s.wd][0]; for (let i = prevWd; ; i = (i + 1) % 7) { exc.wd.add(i); if (i === b) break; } return true; }
+          const prev = exc.days[exc.days.length - 1];
+          if (!prev || prev.d1 !== prev.d2 || prev.month !== s.month) return false;
+          prev.d2 = s.d2; return true;
+        }
+        const prev = list[list.length - 1];
+        if (!prev) return false;
+        if (s.wd && prev.wd && prev.wd.size === 1 && s.wd.size === 1) {
+          const a = [...prev.wd][0], b = [...s.wd][0];
+          for (let i = a; ; i = (i + 1) % 7) { prev.wd.add(i); if (i === b) break; }
+          return true;
+        }
+        if (!s.wd && !prev.wd && prev.d1 === prev.d2 && prev.month === s.month) { prev.d2 = s.d2; return true; }
+        return false;
+      }
+      if (excMode) { if (s.wd) { s.wd.forEach(x => exc.wd.add(x)); exc._lastWd = [...s.wd].pop(); } else exc.days.push(s); return true; }
+      if (times.length) flush();
+      sel.push(s); return true;
+    };
     const flush = () => { if (times.length) { groups.push({ sel, times }); sel = []; times = []; } };
     while ((m = re.exec(t)) !== null) {
       if (m[1]) { // 날짜 걸침 "19 2300-20 0100"
@@ -159,18 +205,19 @@
       else if (m[8]) {
         const a = WD[m[8]], b = m[9] ? WD[m[9]] : a, set = new Set();
         for (let i = a; ; i = (i + 1) % 7) { set.add(i); if (i === b) break; }
-        if (excMode) set.forEach(x => exc.wd.add(x)); else { if (times.length) flush(); sel.push({ wd: set }); }
+        if (!addSel({ wd: set })) return null;
       } else if (m[10]) {
-        const s = { month, d1: +m[10], d2: +m[11] };
-        if (excMode) exc.days.push(s); else { if (times.length) flush(); sel.push(s); }
+        if (!addSel({ month, d1: +m[10], d2: +m[11] })) return null;
       } else if (m[12]) {
-        const s = { month, d1: +m[12], d2: +m[12] };
-        if (excMode) exc.days.push(s); else { if (times.length) flush(); sel.push(s); }
-      } else if (m[13]) { times.push([0, 1440]); }
+        if (!addSel({ month, d1: +m[12], d2: +m[12] })) return null;
+      } else if (m[13]) { if (toPending) return null; times.push([0, 1440]); }
       else if (m[14]) { /* 무시 */ }
-      else if (m[15]) { flush(); excMode = true; }
+      else if (m[15]) { if (toPending) return null; flush(); excMode = true; }
+      else if (m[16]) { if (toPending) return null; toPending = true; }
       else return null; // SR, SS 등 해석 불가
+      if (toPending && (m[1] || m[5] || m[7])) return null; // TO 뒤에 시간·월이 오면 해석 불가
     }
+    if (toPending) return null;
     flush();
     if (sel.length) return null; // 시간 없이 끝난 날짜 선택자
     if (!groups.length && !spans.length) return null;
@@ -186,7 +233,7 @@
 
   /** [from, to] 구간에서 NOTAM이 실제로 운용되는 시간 구간 목록 [[ms, ms]...]. D항목 없으면 B~C 전체. 해석 불가 시 null */
   function activeIntervals(n, from, to) {
-    const B = n.start ? n.start.getTime() : -Infinity, C = n.end ? n.end.getTime() : Infinity;
+    const B = n.start ? n.start.getTime() : -Infinity, C = endOf(n);
     const lo = Math.max(B, from), hi = Math.min(C, to);
     if (lo >= hi) return [];
     if (!n.schedule) return [[lo, hi]];
@@ -315,10 +362,10 @@
       const key = keyOf(n);
       if (seen.has(key)) continue;
       seen.add(key);
-      const B = n.start ? n.start.getTime() : -Infinity, C = n.end ? n.end.getTime() : Infinity;
+      const B = n.start ? n.start.getTime() : -Infinity, C = endOf(n);
       if (B > opts.to || C < opts.from) continue;
       const rel = relation(n, opts.ref);
-      if (rel.basis !== 'wide' && (rel.distNm == null || rel.distNm > opts.ref.buffer)) continue;
+      if (rel.basis !== 'wide' && rel.basis !== 'unknown' && (rel.distNm == null || rel.distNm > opts.ref.buffer)) continue;
       const iv = activeIntervals(n, opts.from, opts.to);
       const alt = altRange(n, opts.terrainFt);
       const altOk = !(alt.lo > opts.altHi || alt.hi < opts.altLo);
@@ -339,7 +386,7 @@
     const cur = iv.find(([a, b]) => a <= now && b > now);
     if (cur) {
       // D항목 없으면 종료는 C) 그대로(PERM이면 Infinity)
-      const C = n.end ? n.end.getTime() : Infinity;
+      const C = endOf(n);
       return { known: true, active: true, until: n.schedule ? cur[1] : C };
     }
     return { known: true, active: false, next: iv[0] || null };
@@ -386,7 +433,7 @@
   }
 
   const api = { aipConflicts, AIRPORTS, parsePoint, parsePointList, relation, parseSchedule, activeIntervals, parseAlt, altRange,
-    category, evaluate, nowState, keyOf, distShapes, projector };
+    category, evaluate, nowState, keyOf, endOf, distShapes, projector };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.NEAR = api;
 })(typeof self !== 'undefined' ? self : this);

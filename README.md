@@ -53,6 +53,8 @@
 
 기존 지도·항적 화면은 `full.html` 에 있습니다.
 
+판정 로직 테스트: `node --test tests/*.test.mjs`
+
 ---
 
 # NOTAM · 항적 확인 웹앱 (iPhone)

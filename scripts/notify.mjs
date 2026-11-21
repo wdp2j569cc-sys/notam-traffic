@@ -15,9 +15,10 @@ const pad = n => String(n).padStart(2, '0');
 const kst = ms => { const d = new Date(ms + 9 * 3600e3); return `${pad(d.getUTCMonth() + 1)}/${pad(d.getUTCDate())} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`; };
 
 /** 대상 하나에 대해 새 NOTAM 중 기준 근처(7일 내 유효)인 것 → 알림 내용. 없으면 null */
-export function buildMessage(target, prevRaws, curRaws, now = Date.now()) {
+export function buildMessage(target, prevRaws, curRaws, now = Date.now(), skipLocs = new Set()) {
   const prevKeys = new Set(prevRaws.map(r => C.keyOf(N.parseNotam(r))));
-  const fresh = curRaws.map(r => N.parseNotam(r)).filter(n => !prevKeys.has(C.keyOf(n)));
+  // 이번이나 직전 수집에서 실패한 위치지시자의 NOTAM은 비교가 불완전하므로 '새 NOTAM' 판정에서 제외
+  const fresh = curRaws.map(r => N.parseNotam(r)).filter(n => !prevKeys.has(C.keyOf(n)) && !(n.locations || []).some(l => skipLocs.has(l)));
   if (!fresh.length) return null;
   const hits = [];
   for (const ref of target.refs || []) {
@@ -48,15 +49,18 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   let targets;
   try { targets = JSON.parse(raw); } catch (e) { console.error('PUSH_TARGETS JSON 형식 오류:', e.message); process.exit(1); }
   if (!Array.isArray(targets)) targets = [targets];
-  const prev = testMode ? [] : JSON.parse(readFileSync(prevFile, 'utf8')).notams || [];
-  const cur = JSON.parse(readFileSync(curFile, 'utf8')).notams || [];
+  const prevJ = testMode ? {} : JSON.parse(readFileSync(prevFile, 'utf8'));
+  const curJ = JSON.parse(readFileSync(curFile, 'utf8'));
+  const prev = prevJ.notams || [], cur = curJ.notams || [];
+  const skipLocs = new Set([...(prevJ.failedLocations || []), ...(curJ.failedLocations || [])]);
+  if (skipLocs.size) console.log(`수집 실패 위치 제외: ${[...skipLocs].join(',')}`);
   const webpush = require('web-push');
   webpush.setVapidDetails('https://github.com/notam-traffic', VAPID_PUBLIC, priv);
   let sent = 0;
   for (const [i, t] of targets.entries()) {
     const msg = testMode
       ? { title: '🔔 NOTAM 알림 시험', body: `알림 설정이 정상입니다. 감시 대상: ${(t.refs || []).map(r => r.name).join(', ') || '없음'}`, tag: 'notam-test' }
-      : buildMessage(t, prev, cur);
+      : buildMessage(t, prev, cur, Date.now(), skipLocs);
     if (!msg) { console.log(`대상 ${i + 1}: 새 NOTAM 없음`); continue; }
     try {
       await webpush.sendNotification(t.sub, JSON.stringify(msg), { TTL: 6 * 3600, urgency: 'high' });
