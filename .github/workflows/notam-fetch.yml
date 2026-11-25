@@ -1,17 +1,26 @@
 name: NOTAM 자동 수집
 
+# GitHub 예약 실행은 부하가 많으면 몇 시간씩 밀리거나 건너뛰어서(실측 4~12시간 간격),
+# 한 번 실행되면 15분 간격으로 약 5시간 40분 동안 반복 수집하고, 끝날 때 다음 실행을 스스로 시작한다.
+# 연쇄가 끊기면 아래 예약 실행(3시간마다)이 다시 시작한다.
+# 멈추려면: Actions 탭 → NOTAM 자동 수집 → ⋯ → Disable workflow
+
 on:
   schedule:
-    - cron: '2,17,32,47 * * * *'   # 15분마다 (GitHub 사정으로 몇 분~수십 분 늦을 수 있음)
-  workflow_dispatch:                # Actions 탭에서 수동 실행
+    - cron: '17 */3 * * *'   # 연쇄 복구용 예비 실행
+  workflow_dispatch:
     inputs:
       test_push:
         description: '시험 알림 보내기 (등록된 모든 기기에)'
         type: boolean
         default: false
+      loop_min:
+        description: '반복 수집 시간(분, 최대 340)'
+        default: '340'
 
 permissions:
   contents: write
+  actions: write
 
 concurrency:
   group: notam-fetch
@@ -20,41 +29,24 @@ concurrency:
 jobs:
   fetch:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 355
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 20
-      - name: 직전 수집본 가져오기
-        run: |
-          git fetch -q --depth=1 origin notam-data && git show FETCH_HEAD:notams.json > /tmp/prev.json || echo "직전 수집본 없음"
-      - name: NOTAM 받기
-        run: node scripts/fetch-notams.mjs notam-locations.txt /tmp/notams.json /tmp/prev.json
-      - name: notam-data 브랜치에 저장
-        run: |
-          mkdir /tmp/data && cd /tmp/data
-          git init -q -b notam-data
-          cp /tmp/notams.json .
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add notams.json
-          git commit -q -m "NOTAM $(date -u +%Y-%m-%dT%H:%MZ)"
-          git push -q -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" notam-data
-      - name: 새 NOTAM 알림
-        continue-on-error: true
+      - name: 15분마다 반복 수집
         env:
+          LOOP_MIN: ${{ inputs.loop_min || '340' }}
+          INTERVAL_MIN: '15'
+          GH_PUSH_URL: https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git
           PUSH_TARGETS: ${{ secrets.PUSH_TARGETS }}
           VAPID_PRIVATE_KEY: ${{ secrets.VAPID_PRIVATE_KEY }}
-          VAR_PT: ${{ vars.PUSH_TARGETS != '' }}
-          VAR_VK: ${{ vars.VAPID_PRIVATE_KEY != '' }}
-        run: |
-          if [ -z "$PUSH_TARGETS" ] || [ -z "$VAPID_PRIVATE_KEY" ]; then
-            echo "알림 설정 없음 — 건너뜀"
-            echo "진단: Secret PUSH_TARGETS=$([ -n "$PUSH_TARGETS" ] && echo 있음 || echo 없음), Secret VAPID_PRIVATE_KEY=$([ -n "$VAPID_PRIVATE_KEY" ] && echo 있음 || echo 없음)"
-            echo "진단: Variables 탭에 PUSH_TARGETS=$VAR_PT, VAPID_PRIVATE_KEY=$VAR_VK (true면 Secrets 탭이 아니라 Variables 탭에 등록된 것)"
-            exit 0
-          fi
-          npm i --no-save --no-audit --no-fund web-push@3.6.7 >/dev/null
-          if [ "${{ inputs.test_push }}" = "true" ]; then node scripts/notify.mjs --test /tmp/prev.json /tmp/notams.json; fi
-          node scripts/notify.mjs /tmp/prev.json /tmp/notams.json
+          TEST_PUSH: ${{ inputs.test_push || false }}
+        run: bash scripts/collect-loop.sh
+      - name: 다음 실행 시작 (연쇄)
+        # 수동 취소(cancelled) 때는 이어가지 않음
+        if: ${{ success() || failure() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run notam-fetch.yml --ref "${{ github.ref_name }}" -f loop_min=340

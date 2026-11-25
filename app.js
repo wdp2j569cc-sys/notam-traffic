@@ -1,6 +1,6 @@
 /* app.js — 내 주변 NOTAM 본체 (lock.js가 잠금 해제 후 불러옴) */
 'use strict';
-const APP_VER = 'v15';
+const APP_VER = 'v16';
 const VAPID_PUBLIC = 'BAD9VkAR9bCqI_1ssG26vBTq5G4qvh5gfQvUN70rpbKELZG3bid5gG3CsBB01m0A-EpKFjr7HxEpdfzb57w-xno';
 const AIM_URL = 'https://aim.koca.go.kr';
 const AIP_TYPES = {
@@ -258,7 +258,7 @@ function render() {
   renderAip(ref, af);
   renderGone(base, ref, from, to, af, list);
   drawMap(main.map((x, i) => ({ x, key: 'm' + i })));
-  $('baseBtn').textContent = newCnt ? `🆕 기준 갱신 (신규 ${newCnt})` : '🆕 기준 갱신';
+  $('baseBtn').textContent = newCnt ? `✔ 지금까지 확인 (NEW ${newCnt})` : '✔ 지금까지 확인';
 }
 function section(id, arr, title, p) {
   $(id + 'Box').hidden = !arr.length;
@@ -702,7 +702,10 @@ function focusAip(key) {
   setTimeout(() => { if (!map._popup || !map.hasLayer(map._popup)) open(); }, 300);
 }
 
-async function loadData() {
+async function loadData(manual) {
+  const btn = $('refreshBtn');
+  if (btn) { btn.disabled = true; btn.textContent = '⏳'; }
+  const before = state.data ? state.data.updated : null;
   try {
     const u = dataUrl();
     const r = await fetch(u + (u.includes('?') ? '&' : '?') + 't=' + Math.floor(Date.now() / 60000), { cache: 'no-store' });
@@ -715,9 +718,20 @@ async function loadData() {
     store.set('nn_data', state.data);
     if (!state.baseline) setBaseline();
   } catch (e) {
-    state.fetchErr = navigator.onLine === false ? '오프라인' : e.message;
+    state.fetchErr = navigator.onLine === false ? '오프라인' : /JSON|Unexpected/i.test(e.message) ? '데이터 파일 오류' : /fetch|network|load failed/i.test(e.message) ? '네트워크 오류' : e.message;
   }
+  if (btn) { btn.disabled = false; btn.textContent = '🔄'; }
   renderInfo(); render();
+  if (manual && !state.fetchErr) {
+    const same = before && state.data && before === state.data.updated;
+    toast(same ? `이미 최신입니다 (수집 ${ago(state.data.updated)})` : `새 데이터를 받았습니다 (수집 ${ago(state.data.updated)})`);
+  } else if (manual && state.fetchErr) toast('받기 실패: ' + state.fetchErr);
+}
+function toast(msg) {
+  let el = $('toast');
+  if (!el) { el = document.createElement('div'); el.id = 'toast'; document.body.appendChild(el); }
+  el.textContent = msg; el.className = 'show';
+  clearTimeout(toast.t); toast.t = setTimeout(() => { el.className = ''; }, 2500);
 }
 function locate() {
   if (!navigator.geolocation) return;
@@ -813,10 +827,11 @@ $('opBtn').onclick = () => { state.op = !state.op; store.set('nn_op', state.op);
 $('nightBtn').onclick = () => { state.night = !state.night; store.set('nn_night', state.night); syncControls(); };
 $('baseBtn').onclick = () => {
   if (!state.data) return;
-  if (!confirm('현재 목록을 새 기준으로 삼을까요?\n(이후 새로 나오거나 바뀐 NOTAM에 NEW·변경 표시가 붙습니다)')) return;
+  if (!confirm('지금 목록을 모두 확인한 것으로 표시할까요?\n\n이후 새로 나오거나 바뀐 NOTAM에만 NEW·변경 표시가 붙고, 그 사이 취소·만료된 것은 "사라진 NOTAM"에 모입니다.\n(최신 데이터를 받으려면 🔄 버튼)')) return;
   setBaseline(); render();
 };
 $('printBtn').onclick = printBrief;
+$('refreshBtn').onclick = () => loadData(true);
 $('lockBtn').onclick = () => { if (window.SECURE) SECURE.lock(); };
 function renderLockBox() {
   if (!window.SECURE) { $('lockBox').hidden = true; return; }

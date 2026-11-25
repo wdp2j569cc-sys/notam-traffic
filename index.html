@@ -103,6 +103,9 @@ textarea { width:100%; min-height:110px; background:var(--bg); color:var(--fg); 
 .leaflet-control-layers-overlays label { padding:6px 0; }
 .leaflet-control-layers input { min-height:0; width:18px; height:18px; margin:0 6px 0 0; vertical-align:middle; }
 #printHead { display:none; }
+#toast { position:fixed; left:50%; bottom:calc(24px + env(safe-area-inset-bottom)); transform:translateX(-50%); background:#263238; color:#fff;
+  padding:10px 16px; border-radius:20px; font-size:14px; opacity:0; transition:opacity .25s; pointer-events:none; z-index:3000; max-width:90vw; }
+#toast.show { opacity:.95; }
 body.op .plan-only { display:none !important; }
 @media print {
   :root, body.night { --bg:#fff; --card:#fff; --line:#999; --fg:#000; --dim:#333; --fs:11pt; }
@@ -184,9 +187,10 @@ body.op .plan-only { display:none !important; }
   <div id="status">위치를 확인하는 중…</div>
   <div id="fresh"></div>
   <div class="row noprint" style="margin-top:8px">
-    <button id="baseBtn" class="grow">🆕 기준 갱신</button>
-    <button id="printBtn" class="grow plan-only">🖨 브리핑</button>
-    <button id="shareBtn" class="grow plan-only">🔗 공유</button>
+    <button id="refreshBtn" title="최신 데이터 받기" aria-label="최신 데이터 받기">🔄</button>
+    <button id="baseBtn" class="grow" title="지금 목록을 확인한 것으로 표시 — 이후 새로 나온 NOTAM에 NEW 표시">✔ 지금까지 확인</button>
+    <button id="printBtn" class="plan-only" title="브리핑 인쇄·PDF" aria-label="브리핑 인쇄">🖨</button>
+    <button id="shareBtn" class="plan-only" title="조건 공유 링크" aria-label="공유">🔗</button>
   </div>
 </header>
 <div class="row noprint" id="pickRow" hidden>
