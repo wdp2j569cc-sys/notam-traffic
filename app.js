@@ -1,6 +1,6 @@
 /* app.js — 내 주변 NOTAM 본체 (lock.js가 잠금 해제 후 불러옴) */
 'use strict';
-const APP_VER = 'v16';
+const APP_VER = 'v17';
 const VAPID_PUBLIC = 'BAD9VkAR9bCqI_1ssG26vBTq5G4qvh5gfQvUN70rpbKELZG3bid5gG3CsBB01m0A-EpKFjr7HxEpdfzb57w-xno';
 const AIM_URL = 'https://aim.koca.go.kr';
 const AIP_TYPES = {
@@ -200,7 +200,9 @@ function card(x, key) {
   </div>`;
 }
 
+let lastCounts = { main: 0, noWin: 0 };
 function render() {
+  lastCounts = { main: 0, noWin: 0 };
   const [from, to] = windowRange();
   const now = Date.now();
   keyMap = {};
@@ -245,7 +247,8 @@ function render() {
   const shown = state.onlyUnchecked ? main.filter(x => !state.checks[x.key]) : main;
   const newCnt = main.filter(x => x.isNew).length;
 
-  $('summary').innerHTML = `표시 <b>${shown.length}</b>건 · 확인 <b>${main.length - unchecked}/${main.length}</b>` +
+  lastCounts = { main: main.length, noWin: noWin.length };
+  $('summary').innerHTML = (state.win.h === 'c' ? `📅 <b>${kstStr(from)}–${kstStr(to)}</b> 기간 · ` : '') + `표시 <b>${shown.length}</b>건 · 확인 <b>${main.length - unchecked}/${main.length}</b>` +
     (newCnt ? ` · <span style="color:#b388ff">신규·변경 <b>${newCnt}</b></span>` : '') +
     (base ? ` <span class="small">(기준 ${kstStr(new Date(base.t).getTime())} KST)</span>` : '') +
     (state.onlyUnchecked ? ' · <span class="warn">미확인만</span>' : '') + (state.op ? ` · <b>수행 모드</b>(운용 중·3시간 내 시작${opHidden ? `, 나중 운용 ${opHidden}건 숨김` : ''})` : '');
@@ -759,6 +762,7 @@ function syncControls() {
   if (state.win.h === 'c') {
     if (!state.win.from) { const n = Date.now(); state.win.from = Math.ceil(n / 3600e3) * 3600e3; state.win.to = state.win.from + 6 * 3600e3; store.set('nn_win', state.win); }
     $('wFrom').value = toLocalInput(state.win.from); $('wTo').value = toLocalInput(state.win.to);
+    winPendingUi(false, `현재 적용: ${span(state.win.from, state.win.to)}`);
   }
   $('altLo').value = state.altLo; $('altHi').value = state.altHi; $('terrain').value = state.terrain;
   $('uncheckedBtn').classList.toggle('on2', state.onlyUnchecked);
@@ -809,11 +813,31 @@ document.querySelectorAll('#win button').forEach(b => b.onclick = () => {
   state.win = Object.assign({}, state.win, { h });
   store.set('nn_win', state.win); syncControls(); render();
 });
-const onWin = () => {
+// 기간 지정: 입력만 바꾸면 '변경됨' 표시, '기간 적용'을 눌러야 반영
+function winPendingUi(pending, msg) {
+  const b = $('winApply');
+  b.classList.toggle('main', pending);
+  b.textContent = pending ? '기간 적용' : '✓ 적용됨';
+  $('winMsg').innerHTML = msg || (pending ? '<span class="warn">변경한 기간은 아직 적용되지 않았습니다. "기간 적용"을 누르세요.</span>' : '');
+}
+const onWinEdit = () => {
   const f = fromLocalInput($('wFrom').value), t = fromLocalInput($('wTo').value);
-  if (f && t) { state.win = { h: 'c', from: f, to: t > f ? t : f + 3600e3 }; store.set('nn_win', state.win); render(); }
+  const same = f === state.win.from && t === state.win.to && state.win.h === 'c';
+  winPendingUi(!same);
 };
-$('wFrom').onchange = onWin; $('wTo').onchange = onWin;
+['wFrom', 'wTo'].forEach(id => { $(id).oninput = onWinEdit; $(id).onchange = onWinEdit; });
+$('winApply').onclick = () => {
+  const f = fromLocalInput($('wFrom').value), t = fromLocalInput($('wTo').value);
+  if (!f || !t) { winPendingUi(true, '<span class="warn">시작과 종료 날짜·시간을 모두 입력하세요.</span>'); return; }
+  if (t <= f) { winPendingUi(true, '<span class="warn">종료가 시작보다 늦어야 합니다.</span>'); return; }
+  if (t - f > 31 * 864e5) { winPendingUi(true, '<span class="warn">기간은 31일 이내로 정해 주세요.</span>'); return; }
+  state.win = { h: 'c', from: f, to: t }; store.set('nn_win', state.win);
+  render();
+  const n = lastCounts.main, msg = `✅ 적용됨: ${span(f, t)}<br>이 기간에 해당하는 NOTAM <b>${n}건</b>을 목록과 지도에 표시합니다.` +
+    (lastCounts.noWin ? ` (기간 안에 운용 시간대가 없는 ${lastCounts.noWin}건은 아래 따로 접어 둠)` : '');
+  winPendingUi(false, msg);
+  toast(`기간 적용 — NOTAM ${n}건`);
+};
 const onAlt = () => {
   const lo = $('altLo').value.trim(), hi = $('altHi').value.trim(), ter = +$('terrain').value || 0;
   if (lo === state.altLo && hi === state.altHi && ter === state.terrain) return; // 값 변화 없으면 다시 그리지 않음
