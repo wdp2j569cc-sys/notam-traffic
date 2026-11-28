@@ -55,3 +55,35 @@ test('조회 원: 기준 형상 + 여유폭, 최소 10NM', () => {
   const c2 = T.queryCircle({ kind: 'route', pts: [{ lat: 36, lon: 127 }, { lat: 37, lon: 127 }], buffer: 10 }, 5);
   assert.ok(c2.r > 44 && c2.r < 46);
 });
+
+test('중계 서버가 "없음"·빈 목록을 주면 성공으로 보지 않음', async () => {
+  const f = async url => url.startsWith('https://relay.example') ? ok({ aircraft: [], source: '없음', errors: ['a: x'] }) : ok({ ac: [ac('p', 37, 127, 1000)] });
+  const r = await T.fetchTraffic({ lat: 37, lon: 127, r: 20, fetchImpl: f, relayUrl: 'https://relay.example' });
+  assert.equal(r.relay, false); assert.match(r.errors[0], /모든 소스 실패/);
+});
+
+// ───────── 중계 서버(worker/traffic-worker.js) ─────────
+const W = (await import('../worker/traffic-worker.js')).default;
+const ORIGIN = 'https://wdp2j569cc-sys.github.io';
+const call = (path, origin = ORIGIN, method = 'GET') => W.fetch(new Request('https://relay.test' + path, { method, headers: origin ? { Origin: origin } : {} }), {}, {});
+test('중계 서버: 첫 소스 실패 시 다음 소스, 허용 출처 CORS', async () => {
+  const real = globalThis.fetch;
+  globalThis.fetch = async url => String(url).includes('adsb.lol') ? { ok: false, status: 503 } : ok({ ac: [ac('w1', 36.5, 127.2, 3500)] });
+  try {
+    const res = await call('/traffic?lat=36.5&lon=127.2&r=25');
+    assert.equal(res.status, 200); assert.equal(res.headers.get('access-control-allow-origin'), ORIGIN);
+    const j = await res.json();
+    assert.equal(j.source, 'airplanes.live'); assert.equal(j.aircraft[0].alt, 3500); assert.match(j.errors[0], /adsb.lol/);
+  } finally { globalThis.fetch = real; }
+});
+test('중계 서버: 모두 실패하면 502, 다른 출처 403, 잘못된 값 400', async () => {
+  const real = globalThis.fetch;
+  globalThis.fetch = async () => ({ ok: false, status: 500 });
+  try {
+    assert.equal((await call('/traffic?lat=36.5&lon=127.2&r=25')).status, 502);
+    assert.equal((await call('/traffic?lat=36.5&lon=127.2&r=25', 'https://evil.example')).status, 403);
+    assert.equal((await call('/traffic?lat=999&lon=127.2')).status, 400);
+    assert.equal((await call('/', null)).status, 200);
+    assert.equal((await call('/traffic?lat=1&lon=1', ORIGIN, 'OPTIONS')).status, 204);
+  } finally { globalThis.fetch = real; }
+});

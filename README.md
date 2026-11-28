@@ -63,7 +63,7 @@
 
 ### 불안정할 때: 중계 서버(Cloudflare Worker, 무료)로 전환
 1. https://dash.cloudflare.com 가입 → Workers & Pages → Create → "Hello World" Worker 만들기
-2. 편집기에 `worker/worker.js` 내용을 붙여넣고 Deploy (설정 › Variables 에 `ALLOWED_ORIGIN` = `https://wdp2j569cc-sys.github.io`)
+2. 편집기에 `worker/traffic-worker.js` 내용을 붙여넣고 Deploy (허용 출처는 코드에 `https://wdp2j569cc-sys.github.io`로 들어 있음. 바꾸려면 Variables 에 `ALLOWED_ORIGIN`)
 3. (선택) OpenSky 계정의 API client를 `OPENSKY_CLIENT_ID`·`OPENSKY_CLIENT_SECRET` Secret으로 추가
 4. 앱 ⚙︎ 고도·표시 조건 → **중계 서버 주소**에 `https://<이름>.<계정>.workers.dev` 입력 — 이후 중계 서버를 먼저 사용
 

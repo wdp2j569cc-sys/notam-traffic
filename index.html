@@ -212,6 +212,17 @@ body.op .plan-only { display:none !important; }
       <div class="row"><label>시험 고도가 없을 때 경보 고도</label><input id="tAlertFt" inputmode="numeric" style="width:96px"> <span class="small">ft 이하</span></div>
       <div class="row"><input id="relayUrl" class="grow" placeholder="중계 서버 주소 (선택) https://…workers.dev" autocapitalize="off" autocorrect="off"></div>
       <div class="small">중계 서버를 넣으면 공개 소스 대신 중계 서버를 먼저 씁니다 (브라우저 차단·요청 제한 회피).</div>
+      <details id="relayHelp"><summary>중계 서버 만들기 (무료, 약 5분)</summary>
+        <div class="info">
+          <b>1.</b> <a href="https://dash.cloudflare.com/sign-up" target="_blank" rel="noopener" style="color:var(--acc)">Cloudflare</a> 무료 가입(이메일 확인까지)<br>
+          <b>2.</b> 왼쪽 메뉴 <b>Workers &amp; Pages</b>(또는 Compute › Workers) → <b>Create</b> → <b>Hello World</b> 시작 → 이름 <code>notam-relay</code> → <b>Deploy</b><br>
+          <b>3.</b> <b>Edit code</b> → 기존 코드를 모두 지우고 아래 코드 전체를 붙여넣기 → <b>Deploy</b><br>
+          &nbsp;&nbsp;&nbsp;코드: <a href="https://raw.githubusercontent.com/wdp2j569cc-sys/notam-traffic/main/worker/traffic-worker.js" target="_blank" rel="noopener" style="color:var(--acc)">traffic-worker.js 열기</a> (열린 화면에서 전체 선택 → 복사)<br>
+          <b>4.</b> 화면에 나온 주소(<code>https://notam-relay.○○.workers.dev</code>)를 Safari로 열어 <code>"ok":true</code>가 보이면 성공<br>
+          <b>5.</b> 그 주소를 위 <b>중계 서버 주소</b> 칸에 붙여넣기 → 📡가 중계 서버로 받기 시작<br>
+          <span class="small">메뉴 이름은 Cloudflare 화면 개편에 따라 조금 다를 수 있습니다. 막히면 화면을 캡처해 주세요.</span>
+        </div>
+      </details>
     </div>
   </details>
 

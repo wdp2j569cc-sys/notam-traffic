@@ -63,6 +63,8 @@
       try {
         const j = await getJson(f, `${opts.relayUrl.replace(/\/$/, '')}/traffic?lat=${la}&lon=${lo}&r=${r}`, 12000);
         if (!j || !Array.isArray(j.aircraft)) throw new Error('응답 형식 오류');
+        // 예전 중계 서버는 모든 소스 실패 시 빈 목록 + source '없음'을 돌려줌 → '항공기 없음'으로 오해하지 않게 실패로 처리
+        if (!j.aircraft.length && (!j.source || j.source === '없음')) throw new Error('중계 서버의 모든 소스 실패' + (j.errors && j.errors.length ? ' (' + j.errors.slice(0, 2).join(', ') + ')' : ''));
         return { aircraft: normalizeReadsb(j.aircraft.map(a => Object.assign({ alt_baro: a.ground ? 'ground' : a.alt }, a)), j.source || '중계 서버'), source: `중계 서버(${j.source || '?'})`, errors: j.errors || [], relay: true };
       } catch (e) {
         errors.push(`중계 서버: ${e.name === 'AbortError' ? '시간초과' : e.message}`);

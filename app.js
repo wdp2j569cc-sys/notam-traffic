@@ -1,6 +1,6 @@
 /* app.js — 내 주변 NOTAM 본체 (lock.js가 잠금 해제 후 불러옴) */
 'use strict';
-const APP_VER = 'v21';
+const APP_VER = 'v22';
 const VAPID_PUBLIC = 'BAD9VkAR9bCqI_1ssG26vBTq5G4qvh5gfQvUN70rpbKELZG3bid5gG3CsBB01m0A-EpKFjr7HxEpdfzb57w-xno';
 const AIM_URL = 'https://aim.koca.go.kr';
 const AIP_TYPES = {
@@ -908,11 +908,13 @@ function renderTraffic() {
   const now = Date.now(), age = traf.t ? Math.round((now - traf.t) / 1000) : null, stale = age == null || age > 60;
   let st;
   if (!trafficNowOk()) st = '<span class="warn">선택한 기간이 현재가 아니라 실시간 항공기는 표시하지 않습니다 (지금·6h 등에서 표시).</span>';
-  else if (traf.err && stale) st = `<span class="bad">⚠︎ 항공기 정보를 받지 못했습니다 (${esc(traf.err)}).</span><br>${esc(traf.errors.slice(0, 3).join(' · '))}<br>⚙︎ 고도·표시 조건에 <b>중계 서버 주소</b>를 넣으면 안정적으로 받을 수 있습니다.`;
+  else if (traf.err && stale) st = `<span class="bad">⚠︎ 항공기 정보를 받지 못했습니다 (${esc(traf.err)}).</span><br>${esc(traf.errors.slice(0, 3).join(' · '))}<br>${state.relayUrl ? '<b>중계 서버</b>도 응답하지 않았습니다. 중계 서버 주소와 Cloudflare 배포 상태를 확인하세요.' : '아이폰 Safari가 공개 서버 직접 접속을 막고 있습니다. <a href="#" id="relayGo" style="color:var(--acc)">⚙︎ 중계 서버 만들기</a>(무료, 약 5분) 후 주소를 넣으면 받을 수 있습니다.'}`;
   else if (!traf.t) st = '받는 중…';
   else st = `${stale ? '<span class="warn">⚠︎ 갱신 지연 · </span>' : ''}${esc(traf.source)} · ${kstStr(traf.t)} KST 기준(${age}초 전) · 10초마다 갱신` +
     (traf.err ? ` · <span class="warn">최근 받기 실패</span>` : '') + '<br>ADS-B를 송출하는 항공기만 보입니다 (군용기·소형기·드론 상당수 미표시). 관제 정보를 대체하지 않습니다.';
   $('trafStatus').innerHTML = st;
+  const go = document.getElementById('relayGo');
+  if (go) go.onclick = e => { e.preventDefault(); $('condBox').open = true; $('relayHelp').open = true; $('relayUrl').scrollIntoView({ behavior: 'smooth', block: 'center' }); };
   const list = trafficNowOk() ? traf.list : [];
   const nAlert = list.filter(a => a.alert).length, nEm = list.filter(a => a.emergency).length;
   $('trafSum').innerHTML = `📡 주변 항공기 ${list.length}대` + (nAlert ? ` · <span style="color:var(--red)">근접 ${nAlert}</span>` : '') + (nEm ? ` · <span style="color:#e040fb">비상 ${nEm}</span>` : '');
