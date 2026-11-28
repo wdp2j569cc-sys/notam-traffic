@@ -20,13 +20,15 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
       - name: eAIP 받기
         run: node scripts/fetch-aip-raw.mjs /tmp/aip/raw
       - name: 항로·공역 해석
         run: |
           PKG=$(grep -o 'using package: .*' /tmp/aip/raw/_log.txt | sed 's/using package: //')
-          node scripts/parse-aip.mjs /tmp/aip/raw /tmp/aip/aip.json "$PKG"
+          EFF=$(grep -o 'effective: .*' /tmp/aip/raw/_log.txt | sed 's/effective: //')
+          git fetch -q --depth=1 origin aip-data && git show FETCH_HEAD:aip.json > /tmp/prev-aip.json || echo "직전 데이터 없음"
+          node scripts/parse-aip.mjs /tmp/aip/raw /tmp/aip/aip.json "$PKG" /tmp/prev-aip.json "$EFF"
       - name: aip-data 브랜치에 저장
         run: |
           cd /tmp/aip

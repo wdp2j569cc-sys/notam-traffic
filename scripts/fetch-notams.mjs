@@ -6,6 +6,13 @@ const SEARCH_URL = 'https://notams.aim.faa.gov/notamSearch/search';
 const BATCH = 10;        // 한 번에 묻는 위치지시자 수
 const PAGE = 30;         // FAA 검색 페이지 크기
 const MAX_PAGES = 40;
+const REQ_TIMEOUT = 30000;                                      // 요청 하나당 최대 30초
+const DEADLINE_MS = +(process.env.FETCH_DEADLINE_MS || 8 * 60000); // 한 회차 전체 최대 8분
+
+/** 시간 제한을 건 fetch (응답이 멈춰도 30초 뒤 실패 처리) */
+function withTimeout(fetchImpl) {
+  return (url, opts = {}) => fetchImpl(url, Object.assign({}, opts, { signal: AbortSignal.timeout(REQ_TIMEOUT) }));
+}
 
 export function readLocations(text) {
   return [...new Set(text.split('\n').map(l => l.replace(/#.*/, '')).join(' ')
@@ -56,7 +63,7 @@ async function warmup(fetchImpl) {
   } catch (e) { return ''; }
 }
 
-/** 한 묶음(위치지시자 최대 10개)을 모든 페이지까지 받음. 한 페이지라도 실패하면 묶음 전체를 실패로 봄 */
+/** 한 묶음(위치지시자 최대 10개)을 모든 페이지까지 받음. 한 페이지라도 실패하거나 끝까지 못 받으면 묶음 전체를 실패로 봄 */
 async function fetchBatch(group, fetchImpl, cookie) {
   const texts = [];
   for (let page = 0, offset = 0; page < MAX_PAGES; page++) {
@@ -81,32 +88,74 @@ async function fetchBatch(group, fetchImpl, cookie) {
       return { texts, error: `offset ${offset}: ${e.message}` };
     }
     if (data.error) return { texts, error: String(data.error) };
-    const list = data.notamList || [];
+    if (!Array.isArray(data.notamList)) return { texts, error: '응답 형식 오류(notamList 없음)' };
+    const list = data.notamList;
     for (const it of list) { const t = itemToText(it); if (t) texts.push(t); }
-    const total = +data.totalNotamCount || 0;
+    const total = Number.isFinite(+data.totalNotamCount) && data.totalNotamCount !== '' && data.totalNotamCount != null ? +data.totalNotamCount : null;
     offset += list.length;
-    if (!list.length || offset >= total || list.length < PAGE) break;
+    if (total != null && offset >= total) return { texts, error: null };
+    if (!list.length) return total == null || total === 0 ? { texts, error: null } : { texts, error: `불완전(${offset}/${total})` };
+    if (total == null && list.length < PAGE) return { texts, error: null };
   }
-  return { texts, error: null };
+  return { texts, error: `페이지 상한 초과(${MAX_PAGES * PAGE}건 이상) — 잘림` };
+}
+
+/** 위치지시자별 NOTAM 건수 */
+export function countByLocation(raws) {
+  const m = new Map();
+  for (const r of raws) for (const l of locationsOf(r)) m.set(l, (m.get(l) || 0) + 1);
+  return m;
+}
+/**
+ * 직전 건수와 비교해 의심스러운 위치: 직전 5건 이상인데 0건, 또는 직전 20건 이상인데 절반 미만
+ * (서버가 오류 대신 빈 목록·일부만 돌려주는 경우를 잡기 위함)
+ */
+export function suspiciousLocations(group, raws, prevCounts) {
+  if (!prevCounts) return [];
+  const cur = countByLocation(raws);
+  return group.filter(l => {
+    const p = prevCounts.get(l) || 0, c = cur.get(l) || 0;
+    return (p >= 5 && c === 0) || (p >= 20 && c < p * 0.5);
+  });
 }
 
 /**
- * 전체 수집. 묶음마다: NOTAM Search → 실패 시 한 번 재시도 → 그래도 실패하면 DINS → 그래도 실패하면 failed에 기록
+ * 전체 수집. 묶음마다: NOTAM Search(실패·의심 시 한 번 재시도) → DINS → 그래도 안 되면 failed에 기록
+ * prevCounts(Map 위치→직전 건수)가 있으면 갑자기 비거나 크게 줄어든 위치도 실패로 처리
  * 반환 {notams, errors, failed:[위치지시자], sources:Set}
  */
-export async function fetchAll(locations, fetchImpl = fetch, log = console.log) {
+export async function fetchAll(locations, fetchImpl = fetch, log = console.log, prevCounts = null, deadlineMs = DEADLINE_MS) {
+  const f = withTimeout(fetchImpl);
+  const t0 = Date.now();
   const texts = new Map();
   const errors = [], failed = [], sources = new Set();
-  const cookie = await warmup(fetchImpl);
+  const cookie = await warmup(f);
   const add = arr => arr.forEach(t => texts.set(t.replace(/\s+/g, ' '), t));
   for (let i = 0; i < locations.length; i += BATCH) {
     const group = locations.slice(i, i + BATCH);
-    let r = await fetchBatch(group, fetchImpl, cookie);
-    if (r.error) { errors.push(`${group.join(',')} ${r.error} (재시도)`); r = await fetchBatch(group, fetchImpl, cookie); }
-    if (!r.error) { add(r.texts); sources.add('FAA NOTAM Search'); log(`${group.join(',')}: 누적 ${texts.size}건`); continue; }
+    if (Date.now() - t0 > deadlineMs) { errors.push(`${group.join(',')} 회차 시간 초과로 건너뜀`); failed.push(...group); continue; }
+    let r = await fetchBatch(group, f, cookie);
+    let sus = r.error ? [] : suspiciousLocations(group, r.texts, prevCounts);
+    if (r.error || sus.length) {
+      errors.push(`${group.join(',')} ${r.error || '건수 급감 ' + sus.join(',')} (재시도)`);
+      r = await fetchBatch(group, f, cookie);
+      sus = r.error ? [] : suspiciousLocations(group, r.texts, prevCounts);
+    }
+    if (!r.error) {
+      add(r.texts); sources.add('FAA NOTAM Search');
+      if (sus.length) { errors.push(`${sus.join(',')} 건수 급감 — 직전 수집본 유지`); failed.push(...sus); }
+      log(`${group.join(',')}: 누적 ${texts.size}건${sus.length ? ` (의심 ${sus.join(',')})` : ''}`);
+      continue;
+    }
     errors.push(`${group.join(',')} ${r.error}`);
-    const d = await fetchDins(group, fetchImpl, () => {});
-    if (!d.errors.length && d.notams.length) { add(d.notams); sources.add('FAA DINS'); log(`${group.join(',')}: DINS로 대체, 누적 ${texts.size}건`); continue; }
+    const d = await fetchDins(group, f, () => {});
+    if (!d.errors.length && d.notams.length) {
+      const dsus = suspiciousLocations(group, d.notams, prevCounts);
+      add(d.notams); sources.add('FAA DINS');
+      if (dsus.length) { errors.push(`DINS ${dsus.join(',')} 누락 — 직전 수집본 유지`); failed.push(...dsus); }
+      log(`${group.join(',')}: DINS로 대체, 누적 ${texts.size}건`);
+      continue;
+    }
     errors.push(...d.errors);
     failed.push(...group);
     log(`${group.join(',')}: 실패`);
@@ -117,7 +166,7 @@ export async function fetchAll(locations, fetchImpl = fetch, log = console.log) 
 /** NOTAM 원문의 A) 위치지시자 목록 */
 export function locationsOf(raw) {
   const m = String(raw).match(/(?:^|\s)A\)\s*([A-Z]{4}(?:\s+[A-Z]{4})*)/);
-  return m ? m[1].split(/\s+/) : [];
+  return m ? m[1].split(/\s+/).filter(l => l !== 'PART') : []; // "A) RKSW PART 1 OF 2"
 }
 
 // ---- 보조 소스: FAA DINS (ICAO 원문을 <PRE> 블록으로 돌려줌) ----
@@ -158,25 +207,36 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   const out = process.argv[3] || 'notams.json';
   const prevFile = process.argv[4];
   const locations = readLocations(readFileSync(locFile, 'utf8'));
-  const a = await fetchAll(locations);
+  let prev = null;
+  try { if (prevFile && existsSync(prevFile)) prev = JSON.parse(readFileSync(prevFile, 'utf8')); } catch (e) { prev = null; }
+  const prevCounts = prev && Array.isArray(prev.notams) ? countByLocation(prev.notams) : null;
+  const a = await fetchAll(locations, fetch, console.log, prevCounts);
   a.errors.forEach(e => console.error('오류:', e));
-  let notams = a.notams, reused = 0;
-  // 실패한 위치지시자는 직전 수집본의 NOTAM을 그대로 유지 (사라진 것처럼 보이지 않게) — 앱에 경고 표시
-  if (a.failed.length && prevFile && existsSync(prevFile)) {
-    const failed = new Set(a.failed);
-    const prev = JSON.parse(readFileSync(prevFile, 'utf8'));
-    const keep = (prev.notams || []).filter(r => locationsOf(r).some(l => failed.has(l)));
-    const seen = new Set(notams.map(t => t.replace(/\s+/g, ' ')));
-    for (const r of keep) if (!seen.has(r.replace(/\s+/g, ' '))) { notams.push(r); reused++; }
-    console.error(`실패한 위치 ${a.failed.join(',')} — 직전 수집본(${prev.updated}) NOTAM ${reused}건 유지`);
-  }
   if (!a.notams.length) {
     console.error('NOTAM을 하나도 받지 못했습니다. 기존 데이터를 유지합니다.');
     process.exit(1);
   }
+  const failedSet = new Set(a.failed);
+  // 실패·의심 위치는 받은 것을 버리고 직전 수집본의 NOTAM을 그대로 유지 (사라진 것처럼 보이지 않게) — 앱에 경고 표시
+  let notams = a.notams.slice(), reused = 0;   // 받은 것 + 실패 위치의 직전 것 (합집합, 보수적)
+  if (failedSet.size && prev) {
+    const keep = (prev.notams || []).filter(r => locationsOf(r).some(l => failedSet.has(l)));
+    const seen = new Set(notams.map(t => t.replace(/\s+/g, ' ')));
+    for (const r of keep) if (!seen.has(r.replace(/\s+/g, ' '))) { notams.push(r); reused++; }
+    console.error(`실패한 위치 ${a.failed.join(',')} — 직전 수집본(${prev.updated}) NOTAM ${reused}건 유지`);
+  }
+  // 위치별 마지막 성공 시각 (실패 위치는 직전 값 유지)
+  const now = new Date().toISOString();
+  const prevStatus = (prev && prev.locStatus) || {};
+  const counts = countByLocation(notams);
+  const locStatus = {};
+  for (const l of locations) {
+    locStatus[l] = failedSet.has(l) ? { lastOk: prevStatus[l] ? prevStatus[l].lastOk : (prev ? prev.updated : null), count: counts.get(l) || 0, failed: true }
+      : { lastOk: now, count: counts.get(l) || 0 };
+  }
   writeFileSync(out, JSON.stringify({
-    updated: new Date().toISOString(), source: [...a.sources].join(' + ') || 'FAA',
-    locations, failedLocations: a.failed, reused, count: notams.length, errors: a.errors, notams
+    updated: now, source: [...a.sources].join(' + ') || 'FAA',
+    locations, failedLocations: a.failed, reused, locStatus, count: notams.length, errors: a.errors, notams
   }));
   console.log(`저장: ${out} (${notams.length}건${a.failed.length ? `, 실패 위치 ${a.failed.length}개` : ''})`);
 }

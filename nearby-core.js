@@ -111,24 +111,18 @@
     const P = projector(c0[0], c0[1]);
     const R = { kind: ref.kind === 'area' ? 'poly' : ref.kind === 'route' ? 'line' : 'point', pts: ref.pts.map(p => P([p.lat, p.lon])) };
     let best = Infinity, center = null;
-    // "N NM EITHER SIDE OF LINE A-B": 본문 점들을 선으로 보고 반폭 N을 뺌
-    const side = /(\d+(?:\.\d+)?)\s*NM\s+EITHER\s+SIDE\s+OF\s+(?:THE\s+)?LINE/i.exec(n.text || '');
     const ptsOnly = n.geoms.length > 0 && n.geoms.every(g => g.kind === 'point');
-    if (side && ptsOnly && n.geoms.length >= 2) {
-      const line = n.geoms.map(g => g.center);
-      best = Math.max(0, distShapes(R, { kind: 'line', pts: line.map(P) }) - +side[1]);
-      center = line[0];
-    }
-    if (!(side && ptsOnly && n.geoms.length >= 2)) for (const g of n.geoms) {
+    for (const g of n.geoms) {
       let d;
       if (g.kind === 'polygon') d = distShapes(R, { kind: 'poly', pts: g.pts.map(P) });
-      else if (g.kind === 'line') d = distShapes(R, { kind: 'line', pts: g.pts.map(P) });
+      else if (g.kind === 'line') d = Math.max(0, distShapes(R, { kind: 'line', pts: g.pts.map(P) }) - (g.halfWidthNm || 0)); // 회랑: 선 거리 − 반폭
       else if (g.kind === 'circle') d = Math.max(0, distPtShape(P(g.center), R) - g.radiusNm);
       else d = distPtShape(P(g.center), R);
       if (d < best) { best = d; center = g.center || g.pts[0]; }
     }
-    // 본문 형상이 점뿐이면(구역 모양을 못 읽은 경우) Q원 거리와 비교해 더 가까운 쪽 사용 — 누락 방지
-    if (center && ptsOnly && !(side && n.geoms.length >= 2) && n.q && n.q.radiusNm && n.q.radiusNm < 999) {
+    // 본문 형상이 점뿐이거나(모양을 못 읽음) 호(ARC)가 섞인 다각형이면 Q원 거리와 비교해 더 가까운 쪽 사용 — 누락 방지
+    const unsure = ptsOnly || n.geoms.some(g => g.arc);
+    if (center && unsure && n.q && n.q.radiusNm && n.q.radiusNm < 999) {
       const dq = Math.max(0, distPtShape(P([n.q.lat, n.q.lon]), R) - n.q.radiusNm);
       if (dq < best) return { distNm: dq, basis: n.q.radiusNm >= 50 ? 'wide' : 'qcircle', center: [n.q.lat, n.q.lon] };
     }
@@ -195,12 +189,13 @@
     while ((m = re.exec(t)) !== null) {
       if (m[1]) { // 날짜 걸침 "19 2300-20 0100"
         flush();
-        spans.push({ month, d1: +m[1], t1: hm(m[2]), d2: +m[3], t2: hm(m[4]) });
+        spans.push({ month, d1: +m[1], t1: hm(m[2]), d2: +m[3], t2: hm(m[4]) === 1439 ? 1440 : hm(m[4]) });
       } else if (m[5]) {
         if (excMode) return null;
         const a = hm(m[5]), b = hm(m[6]);
         if (a > 1440 || b > 1440) return null;
-        times.push([a, b <= a ? b + 1440 : b]);
+        const bb = b === 1439 ? 1440 : b; // "2359"는 자정까지로 (다음 날 0000과 틈 없이)
+        times.push([a, bb <= a ? bb + 1440 : bb]);
       } else if (m[7]) { flush(); month = MON[m[7]]; }
       else if (m[8]) {
         const a = WD[m[8]], b = m[9] ? WD[m[9]] : a, set = new Set();
@@ -353,12 +348,14 @@
    * 반환 [{n, rel, intervals, schedKnown, inWindow, altOk, alt, key}]
    */
   function evaluate(list, opts) {
-    const cancelled = new Set(list.filter(n => n.type === 'NOTAMC' && n.refId).map(n => n.refId));
-    const replaced = new Set(list.filter(n => n.type === 'NOTAMR' && n.refId).map(n => n.refId));
+    // 취소·대체는 번호+위치지시자로 맞춤 (기지별 번호가 겹쳐도 다른 위치 NOTAM을 숨기지 않게)
+    const refKeys = t => new Set(list.filter(n => n.type === t && n.refId).flatMap(n => (n.locations.length ? n.locations : ['']).map(l => n.refId + '|' + l)));
+    const cancelled = refKeys('NOTAMC'), replaced = refKeys('NOTAMR');
+    const gone = n => n.id && (n.locations.length ? n.locations : ['']).some(l => cancelled.has(n.id + '|' + l) || replaced.has(n.id + '|' + l));
     const out = [], seen = new Set();
     for (const n of list) {
       if (n.type === 'NOTAMC') continue;
-      if (n.id && (cancelled.has(n.id) || replaced.has(n.id))) continue;
+      if (gone(n)) continue;
       const key = keyOf(n);
       if (seen.has(key)) continue;
       seen.add(key);

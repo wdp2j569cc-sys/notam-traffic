@@ -34,8 +34,10 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
       - name: 15분마다 반복 수집
+        # 단계 시간 제한: 넘으면 '실패'로 끝나 아래 연쇄 단계가 실행됨 (작업 전체 시간 초과는 연쇄가 끊김)
+        timeout-minutes: 345
         env:
           LOOP_MIN: ${{ inputs.loop_min || '340' }}
           INTERVAL_MIN: '15'
@@ -49,4 +51,9 @@ jobs:
         if: ${{ success() || failure() }}
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh workflow run notam-fetch.yml --ref "${{ github.ref_name }}" -f loop_min=340
+        run: |
+          for n in 1 2 3 4 5; do
+            gh workflow run notam-fetch.yml --ref "${{ github.ref_name }}" -f loop_min=340 && exit 0
+            echo "다음 실행 시작 실패 (${n}회) — 30초 후 재시도"; sleep 30
+          done
+          exit 1

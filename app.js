@@ -1,6 +1,6 @@
 /* app.js — 내 주변 NOTAM 본체 (lock.js가 잠금 해제 후 불러옴) */
 'use strict';
-const APP_VER = 'v17';
+const APP_VER = 'v18';
 const VAPID_PUBLIC = 'BAD9VkAR9bCqI_1ssG26vBTq5G4qvh5gfQvUN70rpbKELZG3bid5gG3CsBB01m0A-EpKFjr7HxEpdfzb57w-xno';
 const AIM_URL = 'https://aim.koca.go.kr';
 const AIP_TYPES = {
@@ -8,7 +8,10 @@ const AIP_TYPES = {
   MOA: { ko: '군작전구역', col: '#d500f9' }, UA: { ko: '초경량비행장치구역', col: '#00e676' }, CATA: { ko: '민간항공훈련구역', col: '#1de9b6' },
   TMA: { ko: '접근관제구역', col: '#2979ff' }, ROUTE: { ko: '항로', col: '#00b8d4' }
 };
-const $ = id => document.getElementById(id);
+// 초기화 중 화면 요소가 없으면(옛 index.html이 캐시된 경우 등) 오류로 멈추지 않도록 빈 요소를 돌려주고 기록
+const missingEls = new Set();
+let appInitDone = false;
+const $ = id => document.getElementById(id) || (appInitDone ? null : (missingEls.add(id), document.createElement('div')));
 // 민감 항목은 lock.js의 암호화 금고(window.SECURE)로, 나머지(공개 데이터·화면 설정)는 localStorage로
 const store = {
   get(k, d) {
@@ -17,7 +20,8 @@ const store = {
   },
   set(k, v) {
     if (window.SECURE && SECURE.has(k)) { SECURE.set(k, v); return; }
-    try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {}
+    try { localStorage.setItem(k, JSON.stringify(v)); }
+    catch (e) { if (!store.warned) { store.warned = true; setTimeout(() => toast('기기 저장 공간이 부족해 일부 데이터를 저장하지 못했습니다'), 0); } }
   }
 };
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -258,6 +262,14 @@ function render() {
   section('altOut', altOut, '시험 고도 범위 밖 NOTAM', 'a');
   section('wide', wide, '광역 NOTAM (FIR·레이더 범위 등)', 'w');
   section('unk', unk, '위치 확인 필요 NOTAM (좌표 없음 — 원문의 위치를 직접 확인)', 'u');
+  // '지금'·수행 모드: 조회 시간 뒤 3시간 안에 시작하는 NOTAM을 따로 보여 줌 (출발 직전 확인에서 놓치지 않게)
+  let soon = [];
+  if (state.win.h !== 'c' && state.win.h < 6) {
+    const shownKeys = new Set(res.map(x => x.key));
+    soon = NEAR.evaluate(list, { ref, from: to, to: now + 3 * 3600e3, altLo: af.lo, altHi: af.hi, terrainFt: +state.terrain || 0 })
+      .filter(x => !shownKeys.has(x.key) && x.rel.basis !== 'wide' && x.inWindow !== false);
+  }
+  section('soon', soon, '곧 시작 — 3시간 안에 운용이 시작되는 NOTAM', 's');
   renderAip(ref, af);
   renderGone(base, ref, from, to, af, list);
   drawMap(main.map((x, i) => ({ x, key: 'm' + i })));
@@ -269,7 +281,7 @@ function section(id, arr, title, p) {
   $(id + 'Title').textContent = `${title} ${arr.length}건`;
   $(id).innerHTML = arr.map((x, i) => card(x, p + i)).join('');
 }
-function hideSections() { ['noWin', 'altOut', 'wide', 'unk', 'gone'].forEach(id => $(id + 'Box').hidden = true); }
+function hideSections() { ['noWin', 'altOut', 'wide', 'unk', 'soon', 'gone'].forEach(id => $(id + 'Box').hidden = true); }
 function renderGone(base, ref, from, to, af, list) {
   if (!base) { $('goneBox').hidden = true; return; }
   const cur = new Set(list.map(NEAR.keyOf));
@@ -288,7 +300,11 @@ function renderFresh() {
   const f = state.data.failed || [];
   if (f.length) {
     el.className = 'lv2';
-    el.innerHTML = `⚠︎ 최근 수집에서 <b>${esc(f.slice(0, 4).join(', '))}${f.length > 4 ? ` 외 ${f.length - 4}곳` : ''}</b>의 NOTAM을 받지 못했습니다. 이 위치는 직전 수집본(${state.data.reused}건)을 표시 중이며 새로 나오거나 취소된 것이 빠져 있을 수 있습니다. 비행 전 ${aim}에서 확인하세요.` + (m > 35 ? ` (데이터 ${ago(state.data.updated)})` : '');
+    const ls = state.data.locStatus || {};
+    const oks = f.map(l => ls[l] && ls[l].lastOk).filter(Boolean).map(t => new Date(t).getTime()).filter(isFinite);
+    const oldest = oks.length ? Math.min(...oks) : null;
+    const since = oldest ? `마지막 정상 수집 ${kstStr(oldest)} KST(${ago(new Date(oldest).toISOString())})` : '마지막 정상 수집 시각 모름';
+    el.innerHTML = `⚠︎ 최근 수집에서 <b>${esc(f.slice(0, 4).join(', '))}${f.length > 4 ? ` 외 ${f.length - 4}곳` : ''}</b>의 NOTAM을 받지 못했습니다. 이 위치는 이전 수집본(${state.data.reused}건, ${since})을 표시 중이며 그 뒤 새로 나오거나 취소된 것이 빠져 있을 수 있습니다. 비행 전 ${aim}에서 확인하세요.` + (m > 35 ? ` (데이터 ${ago(state.data.updated)})` : '');
     return;
   }
   if (m > 90) { el.className = 'lv2'; el.innerHTML = `⚠︎ 데이터가 ${ago(state.data.updated)} 것입니다. 이후 발행·취소분이 빠져 있을 수 있습니다. 비행 전 ${aim}에서 최종 확인하세요.`; }
@@ -382,6 +398,19 @@ function drawMap(items) {
     const n = x.n, col = colorOf(x), grp = [];
     for (const g of n.geoms) {
       if (g.kind === 'polygon') grp.push(L.polygon(g.pts, { color: col, weight: 2, fillOpacity: .18 }));
+      else if (g.kind === 'line') {
+        // 회랑: 중심선 + 양쪽 반폭을 근사 표시(끝점 원) — 판정은 '선 거리 − 반폭'
+        grp.push(L.polyline(g.pts, { color: col, weight: 3, opacity: .9 }));
+        if (g.halfWidthNm) {
+          const w = g.halfWidthNm / 60; // 위도 1도 = 60NM
+          for (let i = 0; i < g.pts.length - 1; i++) {
+            const [a0, a1] = g.pts[i], [b0, b1] = g.pts[i + 1], k = Math.cos((a0 + b0) / 2 * Math.PI / 180);
+            const dx = (b1 - a1) * k, dy = b0 - a0, len = Math.hypot(dx, dy) || 1, ox = -dy / len * w, oy = dx / len * w; // 선에 수직인 반폭
+            grp.push(L.polygon([[a0 + oy, a1 + ox / k], [b0 + oy, b1 + ox / k], [b0 - oy, b1 - ox / k], [a0 - oy, a1 - ox / k]], { color: col, weight: 1, dashArray: '3 4', fillOpacity: .1 }));
+          }
+          g.pts.forEach(p => grp.push(L.circle(p, { radius: g.halfWidthNm * 1852, color: col, weight: 0, fillOpacity: .1 })));
+        }
+      }
       else if (g.kind === 'circle') grp.push(L.circle(g.center, { radius: g.radiusNm * 1852, color: col, weight: 2, fillOpacity: .18 }));
       else if (g.kind === 'point') grp.push(L.circleMarker(g.center, { radius: 6, color: col, fillOpacity: .7 }));
     }
@@ -539,9 +568,28 @@ function renderPush() {
   let h = `<p>저장한 기준(★ 지점·구역·경로) 근처에 <b>새 NOTAM이 나오면</b> 아이폰 알림을 받습니다. GitHub Actions가 수집할 때마다(약 15분) 비교해 보냅니다.</p>`;
   if (!('serviceWorker' in navigator) || !('PushManager' in window)) h += `<p class="warn">이 환경은 웹 푸시를 지원하지 않습니다. iOS 16.4 이상에서 <b>홈 화면에 추가한 앱</b>으로 열어야 합니다.</p>`;
   else if (!standalone && /iPhone|iPad/.test(navigator.userAgent)) h += `<p class="warn">Safari 탭에서는 알림을 켤 수 없습니다. 공유 → 홈 화면에 추가 후, 홈 화면 아이콘으로 열어 주세요.</p>`;
-  h += `<div class="row"><button id="pushOn" class="main grow">알림 켜기 / 등록 정보 만들기</button></div><div id="pushOut"></div>`;
+  h += `<div id="pushMe"></div><div class="row"><button id="pushOn" class="main grow">알림 켜기 / 등록 정보 만들기</button></div><div id="pushOut"></div>`;
   $('pushTxt').innerHTML = h;
   $('pushOn').onclick = subscribePush;
+}
+/** 이 기기의 구독이 수집 쪽 알림 기록에서 어떤 상태인지 (만료·미등록·마지막 발송) */
+async function checkPushStatus() {
+  const box = document.getElementById('pushMe');
+  if (!box || !('serviceWorker' in navigator) || !('PushManager' in window) || !state.data || !state.data.push) return;
+  try {
+    const reg = await navigator.serviceWorker.getRegistration();
+    const sub = reg && await reg.pushManager.getSubscription();
+    if (!sub) { box.innerHTML = ''; return; }
+    const h = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(sub.endpoint));
+    const id = [...new Uint8Array(h)].map(b => b.toString(16).padStart(2, '0')).join('').slice(0, 16);
+    const me = (state.data.push.targets || []).find(t => t.id === id);
+    let msg;
+    if (!me) msg = '<p class="warn">⚠︎ 이 기기 알림은 켜져 있지만 GitHub의 PUSH_TARGETS에 등록되지 않았습니다. 아래 등록 정보를 다시 넣어 주세요.</p>';
+    else if (me.expired) msg = `<p class="bad">⚠︎ 이 기기 알림 구독이 만료되었습니다(${esc(me.lastError || '')}). "알림 켜기"를 다시 누르고 PUSH_TARGETS를 새 등록 정보로 바꿔 주세요.</p>`;
+    else msg = `<p>✅ 이 기기 알림 정상 · 마지막 알림 ${me.lastSent ? kstStr(new Date(me.lastSent).getTime()) + ' KST' : '아직 없음'} · 확인 ${ago(state.data.push.checked)}</p>`;
+    box.innerHTML = msg;
+    state.pushExpired = !!(me && me.expired);
+  } catch (e) { /* 표시만 생략 */ }
 }
 function b64ToU8(b) { const p = '='.repeat((4 - b.length % 4) % 4), s = atob((b + p).replace(/-/g, '+').replace(/_/g, '/')); return Uint8Array.from(s, c => c.charCodeAt(0)); }
 async function subscribePush() {
@@ -596,13 +644,14 @@ async function loadAip() {
     const r = await fetch(aipUrl() + '?t=' + Math.floor(Date.now() / 3600e3), { cache: 'no-store' });
     if (!r.ok) throw new Error('HTTP ' + r.status);
     const d = await r.json();
-    if (!Array.isArray(d.routes) || !Array.isArray(d.airspaces)) throw new Error('형식 오류');
+    if (!Array.isArray(d.routes) || !Array.isArray(d.airspaces) || !d.routes.length || !d.airspaces.length || !isFinite(new Date(d.generated).getTime())) throw new Error('데이터 파일 오류');
     if (!state.aip || state.aip.generated !== d.generated) {
       state.aip = d; store.set('nn_aip', d);
       if (aipGroups) { buildAipLayers(); }
       renderInfo(); render();
     }
-  } catch (e) { console.warn('aip', e.message); }
+    state.aipErr = null;
+  } catch (e) { state.aipErr = navigator.onLine === false ? '오프라인' : e.message; render(); }
 }
 const altLabel = (v, isUp) => !v ? '?' : v.unl ? 'UNL' : v.ft === 0 ? (isUp ? '0' : 'GND') : (v.ft >= 18000 && v.ft % 100 === 0 ? 'FL' + String(v.ft / 100).padStart(3, '0') : v.ft.toLocaleString() + 'ft' + (v.agl ? ' AGL' : ''));
 function aipPopup(a) {
@@ -662,16 +711,27 @@ function buildAipLayers() {
 }
 function renderAip(ref, af) {
   const box = $('aipBox');
-  if (!state.aip || !ref) { box.hidden = true; return; }
+  if (!ref) { box.hidden = true; return; }
+  if (!state.aip) {
+    box.hidden = false; box.open = true;
+    $('aipSum').innerHTML = '🛩 항로·고정 공역: <span class="warn">데이터 없음</span>';
+    $('aipList').innerHTML = `<div class="warn" style="padding:6px 2px">항로·고정 공역 데이터를 불러오지 못했습니다${state.aipErr ? ` (${esc(state.aipErr)})` : ''}. 금지·제한·위험구역 등은 AIP ENR 5로 직접 확인하세요.</div>`;
+    return;
+  }
   const list = NEAR.aipConflicts(state.aip, { ref, altLo: af.lo, altHi: af.hi, terrainFt: +state.terrain || 0 });
   const altSet = af.lo !== -Infinity || af.hi !== Infinity;
   const inCnt = list.filter(x => x.inside && x.type !== 'TMA').length;
   const altCnt = altSet ? list.filter(x => x.altOk === true).length : null;
   box.hidden = false;
   const t = `🛩 항로·고정 공역 ±${state.radius} NM: ${list.length}개` + (inCnt ? ` · <span style="color:var(--red)">겹침 ${inCnt}</span>` : '') + (altSet ? ` · 고도 겹침 ${altCnt}` : '');
-  $('aipSum').innerHTML = t; $('aipTitle').innerHTML = t;
-  if (!list.length) { $('aipList').innerHTML = '<div class="small" style="padding:6px 2px">기준 범위 안에 항로·고정 공역이 없습니다.</div>'; return; }
-  $('aipList').innerHTML = list.map((x, i) => {
+  // 데이터 기준일·갱신 시각과 오래됨 경고
+  const genMs = new Date(state.aip.generated).getTime(), ageD = (Date.now() - genMs) / 864e5;
+  const old = !isFinite(ageD) || ageD > 10;
+  const meta = `<div class="small" style="padding:4px 2px">${old ? '<span class="warn">⚠︎ </span>' : ''}eAIP ${esc(state.aip.package || '?')}${state.aip.effective ? ` (발효 ${esc(state.aip.effective)})` : ''} · 갱신 ${isFinite(genMs) ? ago(state.aip.generated) : '?'}` +
+    (old ? ' — <span class="warn">갱신이 지연되었습니다. 최신 AIP 개정을 직접 확인하세요.</span>' : '') + (state.aipErr ? ` · <span class="warn">최신본 받기 실패(${esc(state.aipErr)})</span>` : '') + '</div>';
+  $('aipSum').innerHTML = t + (old ? ' <span class="warn">⚠︎</span>' : ''); $('aipTitle').innerHTML = t;
+  if (!list.length) { $('aipList').innerHTML = meta + '<div class="small" style="padding:6px 2px">기준 범위 안에 항로·고정 공역이 없습니다.</div>'; return; }
+  $('aipList').innerHTML = meta + list.map((x, i) => {
     const tp = AIP_TYPES[x.type] || {};
     let band, extra = '';
     if (x.kind === 'route') {
@@ -714,9 +774,12 @@ async function loadData(manual) {
     const r = await fetch(u + (u.includes('?') ? '&' : '?') + 't=' + Math.floor(Date.now() / 60000), { cache: 'no-store' });
     if (!r.ok) throw new Error(r.status === 404 ? '데이터 없음(Actions 실행 전)' : 'HTTP ' + r.status);
     const d = await r.json();
-    if (!Array.isArray(d.notams)) throw new Error('형식 오류');
+    // 비었거나 수집 시각이 이상한 파일은 받지 않고 기존 데이터를 유지
+    if (!Array.isArray(d.notams) || !d.notams.length || !isFinite(new Date(d.updated).getTime())) throw new Error('데이터 파일 오류');
+    if (state.data && new Date(d.updated) < new Date(state.data.updated)) throw new Error('받은 데이터가 더 오래됨(캐시)');
     state.data = { updated: d.updated, source: d.source, locations: d.locations, notams: d.notams,
-      failed: Array.isArray(d.failedLocations) ? d.failedLocations : [], reused: d.reused || 0 };
+      failed: Array.isArray(d.failedLocations) ? d.failedLocations : [], reused: d.reused || 0,
+      locStatus: d.locStatus || null, push: d.push || null };
     state.fetchErr = null;
     store.set('nn_data', state.data);
     if (!state.baseline) setBaseline();
@@ -724,14 +787,14 @@ async function loadData(manual) {
     state.fetchErr = navigator.onLine === false ? '오프라인' : /JSON|Unexpected/i.test(e.message) ? '데이터 파일 오류' : /fetch|network|load failed/i.test(e.message) ? '네트워크 오류' : e.message;
   }
   if (btn) { btn.disabled = false; btn.textContent = '🔄'; }
-  renderInfo(); render();
+  renderInfo(); render(); checkPushStatus();
   if (manual && !state.fetchErr) {
     const same = before && state.data && before === state.data.updated;
     toast(same ? `이미 최신입니다 (수집 ${ago(state.data.updated)})` : `새 데이터를 받았습니다 (수집 ${ago(state.data.updated)})`);
   } else if (manual && state.fetchErr) toast('받기 실패: ' + state.fetchErr);
 }
 function toast(msg) {
-  let el = $('toast');
+  let el = document.getElementById('toast');
   if (!el) { el = document.createElement('div'); el.id = 'toast'; document.body.appendChild(el); }
   el.textContent = msg; el.className = 'show';
   clearTimeout(toast.t); toast.t = setTimeout(() => { el.className = ''; }, 2500);
@@ -761,8 +824,10 @@ function syncControls() {
   $('custWin').hidden = state.win.h !== 'c';
   if (state.win.h === 'c') {
     if (!state.win.from) { const n = Date.now(); state.win.from = Math.ceil(n / 3600e3) * 3600e3; state.win.to = state.win.from + 6 * 3600e3; store.set('nn_win', state.win); }
-    $('wFrom').value = toLocalInput(state.win.from); $('wTo').value = toLocalInput(state.win.to);
-    winPendingUi(false, `현재 적용: ${span(state.win.from, state.win.to)}`);
+    if (!state.winPending) {
+      $('wFrom').value = toLocalInput(state.win.from); $('wTo').value = toLocalInput(state.win.to);
+      winPendingUi(false, `현재 적용: ${span(state.win.from, state.win.to)}`);
+    }
   }
   $('altLo').value = state.altLo; $('altHi').value = state.altHi; $('terrain').value = state.terrain;
   $('uncheckedBtn').classList.toggle('on2', state.onlyUnchecked);
@@ -823,6 +888,7 @@ function winPendingUi(pending, msg) {
 const onWinEdit = () => {
   const f = fromLocalInput($('wFrom').value), t = fromLocalInput($('wTo').value);
   const same = f === state.win.from && t === state.win.to && state.win.h === 'c';
+  state.winPending = !same;
   winPendingUi(!same);
 };
 ['wFrom', 'wTo'].forEach(id => { $(id).oninput = onWinEdit; $(id).onchange = onWinEdit; });
@@ -831,7 +897,7 @@ $('winApply').onclick = () => {
   if (!f || !t) { winPendingUi(true, '<span class="warn">시작과 종료 날짜·시간을 모두 입력하세요.</span>'); return; }
   if (t <= f) { winPendingUi(true, '<span class="warn">종료가 시작보다 늦어야 합니다.</span>'); return; }
   if (t - f > 31 * 864e5) { winPendingUi(true, '<span class="warn">기간은 31일 이내로 정해 주세요.</span>'); return; }
-  state.win = { h: 'c', from: f, to: t }; store.set('nn_win', state.win);
+  state.win = { h: 'c', from: f, to: t }; store.set('nn_win', state.win); state.winPending = false;
   render();
   const n = lastCounts.main, msg = `✅ 적용됨: ${span(f, t)}<br>이 기간에 해당하는 NOTAM <b>${n}건</b>을 목록과 지도에 표시합니다.` +
     (lastCounts.noWin ? ` (기간 안에 운용 시간대가 없는 ${lastCounts.noWin}건은 아래 따로 접어 둠)` : '');
@@ -910,3 +976,6 @@ loadAip();
 applyEncryptedHash();
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).catch(() => {});
 setInterval(() => { if (!document.hidden) render(); }, 60000);
+appInitDone = true;
+window.__appReady = true;
+if (missingEls.size) setTimeout(() => toast('화면 파일이 최신이 아닙니다 — 앱을 완전히 닫았다 다시 열어 주세요'), 500);

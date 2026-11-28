@@ -120,7 +120,8 @@
       n.upperFL = parts[6] != null && /^\d{3}$/.test(parts[6]) ? +parts[6] : null;
       n.q = parseQCoord(parts[7] || items.Q);
     }
-    n.locations = items.A ? items.A.split(/\s+/).filter(Boolean) : [];
+    // "A) RKSW PART 1 OF 2" 같은 분할 표기는 위치지시자만 남김
+    n.locations = items.A ? items.A.split(/\s+/).filter(t => /^[A-Z]{4}$/.test(t) && t !== 'PART') : [];
     n.start = parseNotamTime(items.B);
     if (items.C) {
       n.perm = /PERM/.test(items.C);
@@ -136,13 +137,18 @@
     // 형상 추출
     const pts = extractCoords(n.text);
     const rad = extractRadiusNm(n.text);
-    if (pts.length >= 3) {
+    // "N NM EITHER SIDE OF LINE A-B-C…": 점 개수와 상관없이 선 + 반폭(회랑)
+    const side = /(\d+(?:\.\d+)?)\s*NM\s+EITHER\s+SIDES?\s+OF\s+(?:THE\s+)?(?:CENT(?:ER|RE)\s*)?(?:LINE|ROUTE|RTE|TRACK|TRK|AXIS)/i.exec(n.text || '');
+    if (side && pts.length >= 2) {
+      n.geoms.push({ kind: 'line', pts, halfWidthNm: +side[1] });
+    } else if (pts.length >= 3) {
       // 닫힌 다각형(첫점=끝점) 중복 제거
       const last = pts[pts.length - 1];
       if (Math.abs(last[0] - pts[0][0]) < 1e-6 && Math.abs(last[1] - pts[0][1]) < 1e-6) pts.pop();
-      n.geoms.push({ kind: 'polygon', pts });
+      // 호(ARC)·원 중심이 섞인 경계는 직선 다각형이 실제보다 작을 수 있음 → 표시해 두고 판정 때 Q원과 비교
+      n.geoms.push({ kind: 'polygon', pts, arc: /\bARC\b|CENTERED|CENTRED|RADIUS/i.test(n.text || '') });
     } else if (pts.length >= 1 && rad) {
-      n.geoms.push({ kind: 'circle', center: pts[0], radiusNm: rad });
+      pts.forEach(p => n.geoms.push({ kind: 'circle', center: p, radiusNm: rad })); // 원이 둘 이상이면 모두
     } else if (pts.length >= 1) {
       pts.forEach(p => n.geoms.push({ kind: 'point', center: p }));
     }

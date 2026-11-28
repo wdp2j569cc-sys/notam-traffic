@@ -246,7 +246,7 @@ export function parseTma(html) {
 
 // ───────── 실행 ─────────
 if (import.meta.url === `file://${process.argv[1]}`) {
-  const [dir, outFile, pkg] = process.argv.slice(2);
+  const [dir, outFile, pkg, prevFile, effective] = process.argv.slice(2);
   const rd = f => existsSync(`${dir}/${f}`) ? readFileSync(`${dir}/${f}`, 'utf8') : '';
   const routes = [...parseRoutes(rd('KR-ENR-3.1.html'), 'conv'), ...parseRoutes(rd('KR-ENR-3.3.html'), 'rnav')];
   const airspaces = [
@@ -266,10 +266,24 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   };
   const counts = {};
   airspaces.forEach(a => counts[a.type] = (counts[a.type] || 0) + 1);
-  if (routes.length < 10 || airspaces.length < 20) {
-    console.error(`파싱 결과가 너무 적습니다 (항로 ${routes.length}, 공역 ${airspaces.length}). eAIP 형식 변경 가능성 — 기존 데이터 유지.`);
+  // 검사 1: 유형별 최소 개수 (한 장이 통째로 빠지거나 형식이 바뀐 경우)
+  const MIN = { ROUTE: 40, P: 3, R: 30, D: 30, MOA: 30, TMA: 20 };
+  counts.ROUTE = routes.length;
+  const low = Object.entries(MIN).filter(([k, v]) => (counts[k] || 0) < v).map(([k, v]) => `${k} ${counts[k] || 0}<${v}`);
+  // 검사 2: 직전 데이터 대비 유형별 25% 넘게 줄면 실패
+  let drop = [];
+  if (prevFile && existsSync(prevFile)) {
+    try {
+      const prev = JSON.parse(readFileSync(prevFile, 'utf8')), pc = { ROUTE: (prev.routes || []).length };
+      (prev.airspaces || []).forEach(a => pc[a.type] = (pc[a.type] || 0) + 1);
+      drop = Object.keys(pc).filter(k => pc[k] >= 4 && (counts[k] || 0) < pc[k] * 0.75).map(k => `${k} ${pc[k]}→${counts[k] || 0}`);
+    } catch (e) { /* 직전 파일 없음 */ }
+  }
+  if (low.length || drop.length) {
+    console.error(`해석 결과 이상 — 기존 데이터 유지. 부족: ${low.join(', ') || '-'} / 급감: ${drop.join(', ') || '-'}`);
     process.exit(1);
   }
+  data.effective = effective || null;
   writeFileSync(outFile, JSON.stringify(data));
   console.log(`항로 ${routes.length}개 (구간 ${routes.reduce((a, r) => a + r.segs.length, 0)}), 공역 ${airspaces.length}개 ${JSON.stringify(counts)}, 근사 경계 ${airspaces.filter(a => a.approx).length}개`);
 }

@@ -216,7 +216,17 @@
       }
     });
     window.addEventListener('pagehide', () => { persist(); });
-    const s = document.createElement('script'); s.src = 'app.js'; document.body.appendChild(s);
+    const s = document.createElement('script'); s.src = 'app.js';
+    // 본체를 못 불러오거나 초기화 중 오류로 멈추면 빈 화면 대신 안내
+    const fail = why => {
+      if (window.__appReady || $('lock')) return;
+      screen(`<h2>⚠︎ 앱을 불러오지 못했습니다</h2><p>${why}<br>통신 상태를 확인한 뒤 다시 열어 주세요. 저장한 정보는 그대로 있습니다.</p>
+        <button onclick="location.reload()">다시 불러오기</button>`);
+    };
+    s.onerror = () => fail('본체 파일(app.js)을 받지 못했습니다.');
+    window.addEventListener('error', e => { if (!window.__appReady) setTimeout(() => fail('초기화 중 오류: ' + String(e.message || '').slice(0, 80).replace(/[<>&]/g, '')), 300); });
+    setTimeout(() => fail('불러오기가 너무 오래 걸립니다.'), 15000);
+    document.body.appendChild(s);
   }
 
   // ───────── 시작 ─────────
