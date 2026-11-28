@@ -1,0 +1,57 @@
+// 실시간 항공기 — 실행: node --test tests/*.test.mjs
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+const require = createRequire(import.meta.url);
+globalThis.NOTAM = require('../notam.js');
+globalThis.NEAR = require('../nearby-core.js');
+const T = require('../traffic.js');
+
+const ok = d => ({ ok: true, status: 200, json: async () => d });
+const ac = (hex, lat, lon, alt, extra = {}) => Object.assign({ hex, flight: 'KAL123 ', r: 'HL7700', t: 'B738', lat, lon, alt_baro: alt, gs: 300, track: 90, baro_rate: 0, squawk: '1234' }, extra);
+
+test('readsb·OpenSky 형식 정리', () => {
+  const a = T.normalizeReadsb([ac('ABC', 37, 127, 5000), ac('g', 37, 127, 'ground'), { hex: 'x' }], 's');
+  assert.equal(a.length, 2);
+  assert.deepEqual([a[0].hex, a[0].flight, a[0].alt, a[1].ground, a[1].alt], ['abc', 'KAL123', 5000, true, 0]);
+  const o = T.openSkyStates({ states: [['h1', 'AAR1 ', 'KR', 0, Date.now() / 1000, 127, 37, 1000, false, 100, 45, 5, null, null, '7700']] });
+  assert.equal(Math.round(o[0].alt), 3281); assert.equal(Math.round(o[0].gs), 194); assert.equal(o[0].squawk, '7700');
+});
+test('브라우저 차단 소스는 건너뛰고 다음 소스 사용, 차단 기억', async () => {
+  const calls = [];
+  const f = async url => { calls.push(url); if (url.includes('adsb.lol') && !url.includes('allorigins')) throw new TypeError('Load failed'); return ok({ ac: [ac('a1', 37, 127, 3000)] }); };
+  const blocked = new Set();
+  const r = await T.fetchTraffic({ lat: 37, lon: 127, r: 20, fetchImpl: f, blocked });
+  assert.equal(r.source, 'airplanes.live'); assert.ok(blocked.has('adsb.lol'));
+  calls.length = 0;
+  await T.fetchTraffic({ lat: 37, lon: 127, r: 20, fetchImpl: f, blocked });
+  assert.ok(!calls[0].includes('api.adsb.lol/v2'));
+});
+test('중계 서버가 있으면 먼저 사용, 실패하면 공개 소스로', async () => {
+  const f = async url => url.startsWith('https://relay.example') ? ok({ aircraft: [{ hex: 'r1', flight: 'X', lat: 37, lon: 127, alt: 2000, ground: false }], source: 'adsb.fi' }) : ok({ ac: [] });
+  const r = await T.fetchTraffic({ lat: 37, lon: 127, r: 20, fetchImpl: f, relayUrl: 'https://relay.example/' });
+  assert.equal(r.relay, true); assert.equal(r.aircraft[0].alt, 2000);
+  const f2 = async url => { if (url.startsWith('https://relay.example')) throw new Error('HTTP 500'); return ok({ ac: [ac('p', 37, 127, 1000)] }); };
+  const r2 = await T.fetchTraffic({ lat: 37, lon: 127, r: 20, fetchImpl: f2, relayUrl: 'https://relay.example' });
+  assert.equal(r2.relay, false); assert.match(r2.errors[0], /중계 서버/);
+});
+test('모든 소스 실패 시 오류와 사유 목록', async () => {
+  await assert.rejects(T.fetchTraffic({ lat: 37, lon: 127, r: 20, fetchImpl: async () => ({ ok: false, status: 429 }), blocked: new Set() }), e => e.errors.length === T.SOURCES.length);
+});
+test('근접 판정: 수평 거리·고도 범위·비상 스쿼크', () => {
+  const ref = { kind: 'area', pts: [{ lat: 37, lon: 127 }, { lat: 37, lon: 127.2 }, { lat: 37.2, lon: 127.2 }, { lat: 37.2, lon: 127 }], buffer: 5 };
+  const list = T.normalizeReadsb([ac('in', 37.1, 127.1, 4000), ac('near', 37.1, 127.28, 4000), ac('high', 37.1, 127.1, 30000), ac('far', 38, 128, 4000), ac('em', 38, 128, 4000, { squawk: '7700' }), ac('gnd', 37.1, 127.1, 'ground')], 's');
+  const r = T.assess(list, ref, { alertNm: 5, altLo: 0, altHi: 5000 });
+  const by = Object.fromEntries(r.map(a => [a.hex, a]));
+  assert.equal(by.in.inside, true); assert.equal(by.in.alert, true);
+  assert.equal(by.near.alert, true); assert.ok(by.near.distNm > 3 && by.near.distNm < 5);
+  assert.equal(by.high.alert, false); assert.equal(by.far.alert, false); assert.equal(by.gnd.alert, false);
+  assert.equal(by.em.emergency, '비상(7700)');
+  assert.equal(r[0].alert, true);
+});
+test('조회 원: 기준 형상 + 여유폭, 최소 10NM', () => {
+  const c = T.queryCircle({ kind: 'point', pts: [{ lat: 37, lon: 127 }], buffer: 2 }, 5);
+  assert.equal(c.r, 10);
+  const c2 = T.queryCircle({ kind: 'route', pts: [{ lat: 36, lon: 127 }, { lat: 37, lon: 127 }], buffer: 10 }, 5);
+  assert.ok(c2.r > 44 && c2.r < 46);
+});

@@ -117,6 +117,15 @@ textarea { width:100%; min-height:110px; background:var(--bg); color:var(--fg); 
 .leaflet-control-layers-overlays label { padding:6px 0; }
 .leaflet-control-layers input { min-height:0; width:18px; height:18px; margin:0 6px 0 0; vertical-align:middle; }
 #printHead { display:none; }
+.acicon { background:none; border:0; }
+.acicon svg { filter: drop-shadow(0 0 1.5px rgba(0,0,0,.9)); }
+.aclabel { background:rgba(0,0,0,.65); color:#fff; border:0; box-shadow:none; font:600 10.5px/1.2 -apple-system,sans-serif; padding:1px 4px; }
+.aclabel::before { display:none; }
+#map.zlow .aclabel { display:none; }
+.acrow { display:flex; justify-content:space-between; gap:8px; padding:8px 10px; border:1px solid var(--line); border-radius:10px; margin-top:6px; background:var(--card); cursor:pointer; font-size:.88em; }
+.acrow.alert { border-color:var(--red); background:rgba(255,77,77,.12); }
+.acrow .r { color:var(--dim); text-align:right; white-space:nowrap; }
+.acrow .t { font-weight:700; }
 #toast { position:fixed; left:50%; bottom:calc(24px + env(safe-area-inset-bottom)); transform:translateX(-50%); background:#263238; color:#fff;
   padding:10px 16px; border-radius:20px; font-size:14px; opacity:0; transition:opacity .25s; pointer-events:none; z-index:3000; max-width:90vw; }
 #toast.show { opacity:.95; }
@@ -124,7 +133,7 @@ body.op .plan-only { display:none !important; }
 @media print {
   :root, body.night { --bg:#fff; --card:#fff; --line:#999; --fg:#000; --dim:#333; --fs:11pt; }
   body { padding:0; }
-  header, #fresh, .foot, summary, #pasteBox, #infoBox, #pushBox, #lockBox, .note, .noprint { display:none !important; }
+  header, #fresh, .foot, summary, #pasteBox, #infoBox, #pushBox, #lockBox, #trafBox, .note, .noprint { display:none !important; }
   details { display:block; } details > *:not(summary) { display:block !important; }
   #printHead { display:block; font-size:10pt; margin-bottom:8px; }
   #printHead h2 { font-size:14pt; margin:0 0 4px; }
@@ -152,6 +161,7 @@ body.op .plan-only { display:none !important; }
     <button class="main grow" id="locBtn">📍 내 위치</button>
     <button id="refBtn" class="grow">📌 기준</button>
     <button id="mapBtn" aria-label="지도 보기/숨기기">🗺</button>
+    <button id="trafficBtn" aria-label="실시간 항공기 켜기/끄기" title="실시간 항공기(ADS-B)">📡</button>
     <select id="radius" aria-label="반경/여유폭" style="padding:0 6px">
       <option value="0">0 NM</option><option value="2">2 NM</option><option value="5">5 NM</option><option value="10">10 NM</option>
       <option value="25">25 NM</option><option value="50">50 NM</option><option value="100">100 NM</option>
@@ -197,6 +207,11 @@ body.op .plan-only { display:none !important; }
       <div class="row"><label>AGL 환산 지형고도</label><input id="terrain" inputmode="numeric" style="width:96px"> <span class="small">ft</span></div>
       <div class="small" style="margin-top:6px">비우면 고도 제한 없음. FL은 ×100 ft로 비교, AGL 상한은 지형고도를 더해 보수적으로 비교합니다.</div>
       <div class="row"><button id="uncheckedBtn" class="grow">미확인만 보기</button></div>
+      <div class="small" style="margin-top:10px"><b>📡 실시간 항공기</b></div>
+      <div class="row"><label>근접 경보 수평</label><input id="tAlertNm" inputmode="decimal" style="width:80px"> <span class="small">NM</span></div>
+      <div class="row"><label>시험 고도가 없을 때 경보 고도</label><input id="tAlertFt" inputmode="numeric" style="width:96px"> <span class="small">ft 이하</span></div>
+      <div class="row"><input id="relayUrl" class="grow" placeholder="중계 서버 주소 (선택) https://…workers.dev" autocapitalize="off" autocorrect="off"></div>
+      <div class="small">중계 서버를 넣으면 공개 소스 대신 중계 서버를 먼저 씁니다 (브라우저 차단·요청 제한 회피).</div>
     </div>
   </details>
 
@@ -222,6 +237,7 @@ body.op .plan-only { display:none !important; }
 <main>
   <div id="printHead"></div>
   <div id="map"></div>
+  <details id="trafBox" open hidden><summary id="trafSum">📡 주변 항공기</summary><div id="trafStatus" class="small" style="padding:4px 2px"></div><div id="trafList"></div></details>
   <details id="aipBox" open><summary id="aipSum">🛩 항로·고정 공역</summary><div class="sect-title" id="aipTitle"></div><div id="aipList"></div></details>
   <div id="summary"></div>
   <div id="list"></div>
@@ -252,6 +268,7 @@ body.op .plan-only { display:none !important; }
 <script src="vendor/leaflet/leaflet.js"></script>
 <script src="notam.js"></script>
 <script src="nearby-core.js"></script>
+<script src="traffic.js"></script>
 <script src="lock.js"></script>
 </body>
 </html>

@@ -55,6 +55,18 @@
 
 판정·수집·알림 테스트: `node --test tests/*.test.mjs`
 
+## 실시간 항공기 (📡)
+- 📡 버튼으로 켜고 끔. 기준(내 위치·지점·구역·경로) 주변 항공기를 10초마다 받아 지도(기수 방향·편명·고도, 최근 10분 항적)와 목록으로 표시
+- 근접 경보: 기준까지 수평 N NM(기본 5) 안 + 시험 고도 범위(±1,000ft, 없으면 10,000ft 이하) → 빨간 표시·알림·진동. 7500/7600/7700 스쿼크는 '비상'
+- 소스: adsb.lol → airplanes.live → adsb.fi → OpenSky → 공개 CORS 중계(allorigins). 브라우저에서 막힌 소스는 건너뜀
+- '지금' 계열 조회일 때만 표시(미래 기간에는 표시 안 함). ADS-B 송출기만 보이며 관제 정보를 대체하지 않음
+
+### 불안정할 때: 중계 서버(Cloudflare Worker, 무료)로 전환
+1. https://dash.cloudflare.com 가입 → Workers & Pages → Create → "Hello World" Worker 만들기
+2. 편집기에 `worker/worker.js` 내용을 붙여넣고 Deploy (설정 › Variables 에 `ALLOWED_ORIGIN` = `https://wdp2j569cc-sys.github.io`)
+3. (선택) OpenSky 계정의 API client를 `OPENSKY_CLIENT_ID`·`OPENSKY_CLIENT_SECRET` Secret으로 추가
+4. 앱 ⚙︎ 고도·표시 조건 → **중계 서버 주소**에 `https://<이름>.<계정>.workers.dev` 입력 — 이후 중계 서버를 먼저 사용
+
 ## 신뢰성 장치 (요약)
 - **수집**: 요청 30초·회차 8분 제한, 페이지 끝까지 받았는지 확인, 위치별로 직전 대비 급감(0건·절반 미만)이면 실패로 보고 직전 수집본 유지 → 앱에 위치·마지막 정상 수집 시각 경고
 - **연쇄 실행**: 반복 단계 345분 제한(넘으면 실패로 끝나도 다음 실행 시작), 다음 실행 시작 5회 재시도, 3시간마다 예비 실행

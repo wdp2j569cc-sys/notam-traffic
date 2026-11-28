@@ -1,6 +1,6 @@
 /* app.js — 내 주변 NOTAM 본체 (lock.js가 잠금 해제 후 불러옴) */
 'use strict';
-const APP_VER = 'v20';
+const APP_VER = 'v21';
 const VAPID_PUBLIC = 'BAD9VkAR9bCqI_1ssG26vBTq5G4qvh5gfQvUN70rpbKELZG3bid5gG3CsBB01m0A-EpKFjr7HxEpdfzb57w-xno';
 const AIM_URL = 'https://aim.koca.go.kr';
 const AIP_TYPES = {
@@ -271,6 +271,7 @@ function render() {
   }
   section('soon', soon, '곧 시작 — 3시간 안에 운용이 시작되는 NOTAM', 's');
   renderAip(ref, af);
+  if (typeof renderTraffic === 'function' && state.trafficOn) renderTraffic();
   renderGone(base, ref, from, to, af, list);
   drawMap(main.map((x, i) => ({ x, key: 'm' + i })));
   $('baseBtn').textContent = newCnt ? `✔ 지금까지 확인 (NEW ${newCnt})` : '✔ 지금까지 확인';
@@ -832,6 +833,124 @@ function focusAip(key) {
   setTimeout(() => { if (!map._popup || !map.hasLayer(map._popup)) open(); }, 300);
 }
 
+// ───────── 실시간 항공기 (ADS-B) ─────────
+state.trafficOn = store.get('nn_traffic', false);
+state.tAlertNm = store.get('nn_tAlertNm', 5);
+state.tAlertFt = store.get('nn_tAlertFt', 10000);
+state.relayUrl = store.get('nn_relayUrl', '');
+const traf = { list: [], source: '', t: 0, err: null, errors: [], trails: {}, timer: null, busy: false, blocked: new Set(), alerted: new Set(), layer: null, markers: {} };
+const TRAF_EVERY = 10000;
+const trafficNowOk = () => { const [f, t] = windowRange(), n = Date.now(); return f <= n + 60e3 && t >= n - 60e3; };
+function altTxt(a) {
+  if (a.ground) return '지상';
+  if (a.alt == null) return '고도 ?';
+  return a.alt >= 18000 ? 'FL' + String(Math.round(a.alt / 100)).padStart(3, '0') : Math.round(a.alt).toLocaleString() + 'ft';
+}
+function acIcon(a, stale) {
+  const col = stale ? '#9e9e9e' : a.emergency ? '#e040fb' : a.alert ? '#ff1744' : a.ground ? '#9e9e9e' : '#ffd600';
+  const rot = a.track != null ? a.track : 0;
+  const svg = `<svg width="26" height="26" viewBox="0 0 24 24" style="transform:rotate(${rot}deg)"><path fill="${col}" stroke="#000" stroke-width=".8" d="M12 2c.6 0 1 .5 1 1.2V9l7.5 4.3v2l-7.5-2.3v4.6l2 1.5v1.6L12 20l-3 .7v-1.6l2-1.5V13l-7.5 2.3v-2L11 9V3.2C11 2.5 11.4 2 12 2z"/></svg>`;
+  return L.divIcon({ className: 'acicon', html: svg, iconSize: [26, 26], iconAnchor: [13, 13] });
+}
+function acPopup(a) {
+  const vr = a.vr == null ? '' : a.vr > 300 ? ` ↑${Math.round(a.vr)}fpm` : a.vr < -300 ? ` ↓${Math.round(-a.vr)}fpm` : ' 수평';
+  return `<b>${esc(a.flight || a.reg || a.hex)}</b> ${esc(a.type || '')}${a.reg && a.flight ? ' · ' + esc(a.reg) : ''}` +
+    `<br>고도 <b>${altTxt(a)}</b>${vr}${a.gs != null ? ' · ' + Math.round(a.gs) + 'kt' : ''}${a.track != null ? ' · ' + Math.round(a.track) + '°' : ''}` +
+    `<br>기준까지 ${a.inside ? '<b>기준 안</b>' : a.distNm.toFixed(1) + ' NM'}${a.squawk ? ' · SQ ' + esc(a.squawk) : ''}` +
+    (a.emergency ? `<br><b style="color:#c62828">⚠︎ ${esc(a.emergency)}</b>` : '') +
+    `<br><span style="color:#777">${esc(a.src || traf.source)} · ADS-B 수신분만 표시</span>`;
+}
+async function pollTraffic() {
+  if (!state.trafficOn || traf.busy || document.hidden) return;
+  const ref = refShape();
+  if (!ref || !trafficNowOk()) { renderTraffic(); return; }
+  traf.busy = true;
+  try {
+    const qc = TRAFFIC.queryCircle(ref, 5);
+    const res = await TRAFFIC.fetchTraffic({ lat: qc.lat, lon: qc.lon, r: qc.r, relayUrl: state.relayUrl, blocked: traf.blocked, pref: store.get('nn_trafSrc', null) });
+    if (!res.relay) store.set('nn_trafSrc', res.source);
+    const af = altFilter();
+    traf.list = TRAFFIC.assess(res.aircraft, ref, { alertNm: +state.tAlertNm || 5, altLo: af.lo, altHi: af.hi, alertFt: +state.tAlertFt || 10000 })
+      .filter(a => a.distNm <= qc.r);
+    traf.source = res.source; traf.t = Date.now(); traf.err = null; traf.errors = res.errors || [];
+    const now = traf.t, fresh = [];
+    for (const a of traf.list) {
+      const tr = traf.trails[a.hex] || (traf.trails[a.hex] = []);
+      const last = tr[tr.length - 1];
+      if (!last || last[0] !== a.lat || last[1] !== a.lon) tr.push([a.lat, a.lon, now]);
+      if (tr.length > 120) tr.shift();
+      if ((a.alert || a.emergency) && !traf.alerted.has(a.hex)) { traf.alerted.add(a.hex); fresh.push(a); }
+    }
+    if (fresh.length) {
+      // 새로 경보 대상이 된 항공기를 한 번에 알림 (여러 대면 합쳐서)
+      toast('⚠︎ ' + fresh.slice(0, 3).map(a => `${a.emergency ? a.emergency + ' ' : '근접 '}${a.flight || a.reg || a.hex} ${a.inside ? '기준 안' : a.distNm.toFixed(1) + 'NM'} ${altTxt(a)}`).join(' / ') + (fresh.length > 3 ? ` 외 ${fresh.length - 3}` : ''));
+      if (navigator.vibrate) navigator.vibrate([200, 100, 200]);
+    }
+    for (const h of [...traf.alerted]) if (!traf.list.some(a => a.hex === h && (a.alert || a.emergency))) traf.alerted.delete(h);
+    for (const k of Object.keys(traf.trails)) { const tr = traf.trails[k]; if (now - tr[tr.length - 1][2] > 600e3) delete traf.trails[k]; }
+  } catch (e) {
+    traf.err = e.message; traf.errors = e.errors || [];
+  } finally { traf.busy = false; }
+  renderTraffic();
+}
+function startTraffic() {
+  stopTraffic();
+  if (!state.trafficOn) { renderTraffic(); return; }
+  pollTraffic();
+  traf.timer = setInterval(pollTraffic, TRAF_EVERY);
+}
+function stopTraffic() { if (traf.timer) clearInterval(traf.timer); traf.timer = null; }
+function renderTraffic() {
+  const box = $('trafBox');
+  $('trafficBtn').classList.toggle('main', state.trafficOn);
+  if (!state.trafficOn) { box.hidden = true; if (traf.layer) traf.layer.clearLayers(); return; }
+  box.hidden = false;
+  const now = Date.now(), age = traf.t ? Math.round((now - traf.t) / 1000) : null, stale = age == null || age > 60;
+  let st;
+  if (!trafficNowOk()) st = '<span class="warn">선택한 기간이 현재가 아니라 실시간 항공기는 표시하지 않습니다 (지금·6h 등에서 표시).</span>';
+  else if (traf.err && stale) st = `<span class="bad">⚠︎ 항공기 정보를 받지 못했습니다 (${esc(traf.err)}).</span><br>${esc(traf.errors.slice(0, 3).join(' · '))}<br>⚙︎ 고도·표시 조건에 <b>중계 서버 주소</b>를 넣으면 안정적으로 받을 수 있습니다.`;
+  else if (!traf.t) st = '받는 중…';
+  else st = `${stale ? '<span class="warn">⚠︎ 갱신 지연 · </span>' : ''}${esc(traf.source)} · ${kstStr(traf.t)} KST 기준(${age}초 전) · 10초마다 갱신` +
+    (traf.err ? ` · <span class="warn">최근 받기 실패</span>` : '') + '<br>ADS-B를 송출하는 항공기만 보입니다 (군용기·소형기·드론 상당수 미표시). 관제 정보를 대체하지 않습니다.';
+  $('trafStatus').innerHTML = st;
+  const list = trafficNowOk() ? traf.list : [];
+  const nAlert = list.filter(a => a.alert).length, nEm = list.filter(a => a.emergency).length;
+  $('trafSum').innerHTML = `📡 주변 항공기 ${list.length}대` + (nAlert ? ` · <span style="color:var(--red)">근접 ${nAlert}</span>` : '') + (nEm ? ` · <span style="color:#e040fb">비상 ${nEm}</span>` : '');
+  $('trafList').innerHTML = list.slice(0, 40).map(a => `<div class="acrow${a.alert || a.emergency ? ' alert' : ''}" data-h="${esc(a.hex)}">
+      <div><span class="t">${esc(a.flight || a.reg || a.hex.toUpperCase())}</span> <span class="small">${esc(a.type || '')}${a.reg && a.flight ? ' ' + esc(a.reg) : ''}</span>${a.emergency ? ` <b style="color:#e040fb">${esc(a.emergency)}</b>` : ''}
+      <br><span class="small">${altTxt(a)}${a.gs != null ? ' · ' + Math.round(a.gs) + 'kt' : ''}${a.vr != null && Math.abs(a.vr) > 300 ? (a.vr > 0 ? ' ↑' : ' ↓') : ''}${a.alert ? ' · <b style="color:var(--red)">근접</b>' : a.altIn === false && !a.ground ? ' · 고도 밖' : ''}</span></div>
+      <div class="r">${a.inside ? '기준 안' : a.distNm.toFixed(1) + ' NM'}</div></div>`).join('') + (list.length > 40 ? `<div class="small">외 ${list.length - 40}대</div>` : '');
+  // 지도
+  if (!map || typeof L === 'undefined') return;
+  if (!traf.layer) traf.layer = L.layerGroup().addTo(map);
+  traf.layer.clearLayers(); traf.markers = {};
+  for (const a of list) {
+    const tr = traf.trails[a.hex];
+    if (tr && tr.length > 1) L.polyline(tr.map(p => [p[0], p[1]]), { color: a.alert ? '#ff1744' : '#ffd600', weight: 1.5, opacity: .6, interactive: false }).addTo(traf.layer);
+    const m = L.marker([a.lat, a.lon], { icon: acIcon(a, stale), zIndexOffset: a.alert ? 1000 : 500 })
+      .bindPopup(acPopup(a)).bindTooltip(`${esc(a.flight || a.reg || '')} ${altTxt(a)}`, { permanent: true, direction: 'right', offset: [10, 0], className: 'aclabel' });
+    m.addTo(traf.layer); traf.markers[a.hex] = m;
+  }
+}
+$('trafList').addEventListener('click', e => {
+  const row = e.target.closest('.acrow'); if (!row) return;
+  const m = traf.markers[row.dataset.h]; if (!m || !map) return;
+  $('map').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  map.setView(m.getLatLng(), Math.max(map.getZoom(), 10), { animate: false }); m.openPopup();
+});
+$('trafficBtn').onclick = () => {
+  state.trafficOn = !state.trafficOn; store.set('nn_traffic', state.trafficOn);
+  if (state.trafficOn) toast('실시간 항공기 표시 — 10초마다 갱신'); startTraffic();
+};
+['tAlertNm', 'tAlertFt', 'relayUrl'].forEach(id => $(id).onchange = () => {
+  state.tAlertNm = +$('tAlertNm').value || 5; state.tAlertFt = +$('tAlertFt').value || 10000;
+  const u = $('relayUrl').value.trim();
+  if (u && !/^https:\/\/[\w.-]+(\/[\w./-]*)?$/.test(u)) { toast('중계 서버 주소는 https://로 시작해야 합니다'); $('relayUrl').value = state.relayUrl; return; }
+  state.relayUrl = u;
+  store.set('nn_tAlertNm', state.tAlertNm); store.set('nn_tAlertFt', state.tAlertFt); store.set('nn_relayUrl', state.relayUrl);
+  traf.blocked.clear(); if (state.trafficOn) pollTraffic();
+});
+
 async function loadData(manual) {
   const btn = $('refreshBtn');
   if (btn) { btn.disabled = true; btn.textContent = '⏳'; }
@@ -898,6 +1017,7 @@ function syncControls() {
   }
   $('altLo').value = state.altLo; $('altHi').value = state.altHi; $('terrain').value = state.terrain;
   $('uncheckedBtn').classList.toggle('on2', state.onlyUnchecked);
+  $('tAlertNm').value = state.tAlertNm; $('tAlertFt').value = state.tAlertFt; $('relayUrl').value = state.relayUrl;
   document.body.classList.toggle('op', state.op); document.body.classList.toggle('night', state.night);
   $('opBtn').classList.toggle('main', state.op); $('nightBtn').classList.toggle('main', state.night);
   $('paste').value = state.pasted;
@@ -1029,7 +1149,7 @@ $('shareBtn').onclick = async () => {
 };
 $('pasteBtn').onclick = () => { state.pasted = $('paste').value; store.set('nn_paste', state.pasted); render(); };
 $('pasteClr').onclick = () => { $('paste').value = state.pasted = ''; store.set('nn_paste', ''); render(); };
-document.addEventListener('visibilitychange', () => { if (!document.hidden) { locate(); loadData(); } });
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { locate(); loadData(); if (state.trafficOn) pollTraffic(); } });
 
 // ───────── 시작 ─────────
 applyHash();
@@ -1043,6 +1163,7 @@ loadAip();
 applyEncryptedHash();
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).catch(() => {});
 setInterval(() => { if (!document.hidden) render(); }, 60000);
+startTraffic();
 appInitDone = true;
 window.__appReady = true;
 if (missingEls.size) setTimeout(() => toast('화면 파일이 최신이 아닙니다 — 앱을 완전히 닫았다 다시 열어 주세요'), 500);
