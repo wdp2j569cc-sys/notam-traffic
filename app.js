@@ -1,6 +1,6 @@
 /* app.js — 내 주변 NOTAM 본체 (lock.js가 잠금 해제 후 불러옴) */
 'use strict';
-const APP_VER = 'v18';
+const APP_VER = 'v19';
 const VAPID_PUBLIC = 'BAD9VkAR9bCqI_1ssG26vBTq5G4qvh5gfQvUN70rpbKELZG3bid5gG3CsBB01m0A-EpKFjr7HxEpdfzb57w-xno';
 const AIM_URL = 'https://aim.koca.go.kr';
 const AIP_TYPES = {
@@ -661,12 +661,66 @@ function aipPopup(a) {
     (a.approx ? '<br><i>경계 근사 — AIP 원문 확인</i>' : '') +
     `<br><span style="color:#777">eAIP ${esc(state.aip.package || '')} ${esc(a.section || '')}</span>`;
 }
+// ───────── 항로 구간 상세 (클릭 팝업) ─────────
+const FL_KO = { Odd: '홀수 고도(Odd)', Even: '짝수 고도(Even)' };
+const fmtAltTxt = t => esc(String(t || '').replace(/(\d)\s(?=\d{3}\b)/g, '$1,'));
+/** 한 구간의 방향별 순항고도 계열 → "A→B: 홀수 / B→A: 사용 안 함(일방향)" */
+function dirText(r, sg) {
+  if (sg.flFwd === undefined && sg.flRev === undefined) return '<span class="small">정보 없음 (항로 데이터 갱신 후 표시)</span>';
+  const a = r.points[sg.from].name, b = r.points[sg.to].name;
+  const one = !sg.flFwd !== !sg.flRev;
+  const f = (x, y, fl) => `<div>${esc(x)} → ${esc(y)}: ${fl ? `<b>${FL_KO[fl] || esc(fl)}</b>` : '<span class="warn">사용 안 함</span>'}</div>`;
+  return f(a, b, sg.flFwd) + f(b, a, sg.flRev) + (one ? '<div class="small">⚠︎ 일방향 구간</div>' : '');
+}
 function segPopup(r, sg) {
   const a = r.points[sg.from], b = r.points[sg.to];
-  return `<b>${esc(r.id)}</b> ${esc(r.spec || '')}<br>${esc(a.name)} → ${esc(b.name)}<br>` +
-    `${esc(sg.track || '')} ${sg.dist != null ? sg.dist + ' NM' : ''}<br>상한 ${esc(sg.upper || '?')} / 하한 ${esc(sg.lower || '?')}` +
-    (sg.mea ? `<br>최저비행고도(MEA) ${esc(sg.mea)}` : '') + `<br><span style="color:#777">eAIP ${esc(state.aip.package || '')}</span>`;
+  const rows = [];
+  const row = (k, v) => v && rows.push(`<tr><th>${k}</th><td>${v}</td></tr>`);
+  row('운용 고도', `<b>${fmtAltTxt(sg.lower || '?')} ~ ${fmtAltTxt(sg.upper || '?')}</b><div class="small">하한 ~ 상한</div>`);
+  row(r.kind === 'conv' ? '최저비행고도' : 'MEA', sg.mea ? `<b>${fmtAltTxt(sg.mea)}</b>${sg.moca ? ` <span class="small">(MOCA ${fmtAltTxt(sg.moca)})</span>` : ''}` : '');
+  row('순항고도·방향', dirText(r, sg));
+  row('방위·거리', `${esc(sg.track || '?')}${sg.trackRev ? ` <span class="small">(역 ${esc(sg.trackRev)})</span>` : ''} · ${sg.dist != null ? sg.dist + ' NM' : '?'}`);
+  row('측방 한계', sg.lateral ? `±${esc(sg.lateral)} NM` : '');
+  row('COP', sg.cop ? esc(sg.cop) : '');
+  row('Critical DME', sg.criticalDme ? esc(sg.criticalDme) : '');
+  row('DME GAP', sg.dmeGap ? esc(sg.dmeGap) : '');
+  const rem = (r.remarks && sg.remark && r.remarks[sg.remark]) || [];
+  // 비고 첫 줄은 "A - B" 구간 이름이므로 빼고, 관제기관·주파수·공역등급·주의사항을 보여 줌
+  const remLines = rem.filter((l, i) => !(i === 0 && / - /.test(l)));
+  const unit = remLines.find(l => /\b(ACC|APP|FIC|Approach|Control)\b/i.test(l));
+  row('관제기관', unit ? esc(unit) : '');
+  const allSegs = r.segs.map(s2 => {
+    const p = r.points[s2.from].name, q = r.points[s2.to].name;
+    const dirs = s2.flFwd === undefined && s2.flRev === undefined ? '?' : (s2.flFwd ? '↓' + s2.flFwd[0] : '') + (s2.flRev ? ' ↑' + s2.flRev[0] : '');
+    const sh = t => fmtAltTxt(String(t || '').replace(/\s*ft\s*AMSL/i, ''));
+    return `<tr${s2 === sg ? ' class="cur"' : ''}><td>${esc(p)}–${esc(q)}</td><td>${sh(s2.lower || '?')}~${sh(s2.upper || '?')}</td><td>${sh(s2.mea || '')}</td><td>${dirs.trim() || '-'}</td></tr>`;
+  }).join('');
+  return `<div class="rp"><div class="rp-h"><b>${esc(r.id)}</b> ${esc(r.spec || '')} <span class="small">${r.kind === 'rnav' ? 'RNAV 항로' : '재래식 항로'}</span></div>
+    <div class="rp-seg">${esc(a.name)} → ${esc(b.name)}</div>
+    <table class="rp-t">${rows.join('')}</table>
+    ${remLines.length ? `<details><summary>관제·주파수·공역등급·비고</summary><div class="rp-rem">${remLines.map(esc).join('<br>')}</div></details>` : ''}
+    ${r.notes && r.notes.length ? `<details><summary>항로 이용 주의</summary><div class="rp-rem">${r.notes.map(esc).join('<br>')}</div></details>` : ''}
+    <details><summary>전 구간 ${r.segs.length}개 (고도·방향)</summary><table class="rp-all"><tr><th>구간</th><th>하한~상한</th><th>MEA</th><th>방향</th></tr>${allSegs}</table>
+    <div class="small">고도 단위: 숫자는 ft AMSL, FL은 비행고도 · 방향: ↓ 표 순서(앞→뒤), ↑ 반대, O=홀수 E=짝수 고도</div></details>
+    <div class="small" style="margin-top:4px">eAIP ${esc(state.aip.package || '')} ${r.kind === 'rnav' ? 'ENR 3.3' : 'ENR 3.1'} · 공식 AIP로 최종 확인</div></div>`;
 }
+// 항로 구간 상세는 지도 안 팝업 대신 화면 아래 시트로 (내용이 길어도 잘리지 않게)
+let selLayer = null;
+function showRouteSheet(r, sg) {
+  const sh = $('sheet');
+  $('sheetBody').innerHTML = segPopup(r, sg);
+  sh.hidden = false;
+  if (selLayer) map.removeLayer(selLayer);
+  const a = r.points[sg.from], b = r.points[sg.to];
+  selLayer = L.polyline([[a.lat, a.lon], [b.lat, b.lon]], { color: '#ffd600', weight: 7, opacity: .9, interactive: false }).addTo(map);
+  document.querySelector('main').style.paddingBottom = '60vh';
+}
+function closeSheet() {
+  $('sheet').hidden = true;
+  if (selLayer) { map.removeLayer(selLayer); selLayer = null; }
+  document.querySelector('main').style.paddingBottom = '';
+}
+$('sheetClose').onclick = closeSheet;
 function initAipLayers() {
   aipGroups = {};
   const overlays = {};
@@ -700,7 +754,7 @@ function buildAipLayers() {
     const col = r.kind === 'rnav' ? '#26c6da' : '#00838f';
     const parts = r.segs.map(sg => {
       const a = r.points[sg.from], b = r.points[sg.to];
-      return L.polyline([[a.lat, a.lon], [b.lat, b.lon]], Object.assign({ color: col, weight: 2, opacity: .85 }, opt)).bindPopup(segPopup(r, sg));
+      return L.polyline([[a.lat, a.lon], [b.lat, b.lon]], Object.assign({ color: col, weight: 2, opacity: .85 }, opt)).on('click', e => { L.DomEvent.stopPropagation(e); showRouteSheet(r, sg); });
     });
     const mid = r.points[Math.floor(r.points.length / 2)];
     parts.push(L.marker([mid.lat, mid.lon], { opacity: 0, interactive: false, pane: 'aip' }).bindTooltip(esc(r.id), { permanent: true, direction: 'center', className: 'rlabel' }));
@@ -731,12 +785,15 @@ function renderAip(ref, af) {
     (old ? ' — <span class="warn">갱신이 지연되었습니다. 최신 AIP 개정을 직접 확인하세요.</span>' : '') + (state.aipErr ? ` · <span class="warn">최신본 받기 실패(${esc(state.aipErr)})</span>` : '') + '</div>';
   $('aipSum').innerHTML = t + (old ? ' <span class="warn">⚠︎</span>' : ''); $('aipTitle').innerHTML = t;
   if (!list.length) { $('aipList').innerHTML = meta + '<div class="small" style="padding:6px 2px">기준 범위 안에 항로·고정 공역이 없습니다.</div>'; return; }
+  aipRowSeg = {};
+  list.forEach(x => { if (x.kind === 'route') aipRowSeg[x.type + '|' + x.id] = { r: x.item, sg: x.seg }; });
   $('aipList').innerHTML = meta + list.map((x, i) => {
     const tp = AIP_TYPES[x.type] || {};
     let band, extra = '';
     if (x.kind === 'route') {
       const sg = x.seg, a = x.item.points[sg.from], b = x.item.points[sg.to];
-      band = `${esc(sg.lower || '?')} ~ ${esc(sg.upper || '?')}${sg.mea ? ' · MEA ' + esc(sg.mea) : ''}`;
+      const dirs = !sg.flFwd !== !sg.flRev ? ' · 일방향' : '';
+      band = `고도 ${esc(sg.lower || '?')} ~ ${esc(sg.upper || '?')}${sg.mea ? ' · MEA ' + esc(sg.mea) : ''}${dirs}`;
       extra = `${esc(a.name)} → ${esc(b.name)}`;
     } else {
       band = esc(x.item.vtext || '?');
@@ -750,8 +807,18 @@ function renderAip(ref, af) {
 }
 // 목록 클릭은 data-k 속성으로 위임 처리 (문자열을 onclick 코드에 넣지 않음)
 $('aipList').addEventListener('click', e => { const row = e.target.closest('.aiprow'); if (row) focusAip(row.dataset.k); });
+let aipRowSeg = {};
 function focusAip(key) {
   const fg = aipShapes[key]; if (!fg || !map) return;
+  if (aipRowSeg[key]) {
+    // 항로: 기준에 가장 가까운 구간으로 이동하고 상세 시트를 엶
+    const { r, sg } = aipRowSeg[key], a = r.points[sg.from], b = r.points[sg.to];
+    if (!map.hasLayer(aipGroups.ROUTE)) { aipGroups.ROUTE.addTo(map); state.aipOn.ROUTE = true; store.set('nn_aipOn', state.aipOn); }
+    $('map').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    map.fitBounds(L.latLngBounds([[a.lat, a.lon], [b.lat, b.lon]]), { padding: [30, 30], maxZoom: 10, animate: false });
+    showRouteSheet(r, sg);
+    return;
+  }
   const type = key.split('|')[0];
   if (!map.hasLayer(aipGroups[type])) { aipGroups[type].addTo(map); state.aipOn[type] = true; store.set('nn_aipOn', state.aipOn); }
   $('map').scrollIntoView({ behavior: 'smooth', block: 'start' });

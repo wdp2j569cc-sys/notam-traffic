@@ -89,6 +89,20 @@ textarea { width:100%; min-height:110px; background:var(--bg); color:var(--fg); 
 .sw { display:inline-block; width:10px; height:10px; border-radius:3px; margin-right:6px; vertical-align:middle; }
 .leaflet-popup-content { font-size:13px; margin:10px 12px; }
 .leaflet-popup-content button { min-height:32px; font-size:13px; margin-top:6px; padding:0 10px; }
+.rp-h { font-size:15px; } .rp-seg { font-weight:700; font-size:16px; margin:2px 0 8px; }
+.rp-t, .rp-all { border-collapse:collapse; width:100%; font-size:14px; }
+.rp-t th { text-align:left; color:var(--dim); font-weight:600; padding:6px 10px 6px 0; vertical-align:top; white-space:nowrap; }
+.rp-t td { padding:6px 0; vertical-align:top; }
+.rp-t tr + tr th, .rp-t tr + tr td { border-top:1px solid var(--line); }
+.rp details { margin-top:8px; } .rp summary { min-height:36px; color:var(--acc); font-size:14px; }
+.rp-rem { font-size:13px; line-height:1.5; }
+.rp-all th, .rp-all td { font-size:12.5px; padding:4px; border-bottom:1px solid var(--line); text-align:left; }
+.rp-all tr.cur td { background:rgba(255,214,0,.22); font-weight:700; }
+#sheet { position:fixed; left:0; right:0; bottom:0; z-index:1500; max-height:72vh; overflow:auto; background:var(--card); color:var(--fg);
+  border-top:2px solid #ffd600; border-radius:16px 16px 0 0; padding:0 16px calc(16px + env(safe-area-inset-bottom)); box-shadow:0 -6px 24px rgba(0,0,0,.45); }
+.sheet-bar { position:sticky; top:0; background:var(--card); display:flex; justify-content:space-between; align-items:center; padding:8px 0; z-index:1; }
+.sheet-bar button { min-height:36px; min-width:44px; }
+@media print { #sheet { display:none !important; } }
 .rlabel { background:rgba(0,40,60,.75); color:#e0f7fa; border:0; box-shadow:none; font:600 11px/1.2 -apple-system,sans-serif; padding:1px 4px; }
 .rlabel::before { display:none; }
 #map.zlow .rlabel { display:none; }
@@ -195,6 +209,10 @@ body.op .plan-only { display:none !important; }
     <button id="shareBtn" class="plan-only" title="조건 공유 링크" aria-label="공유">🔗</button>
   </div>
 </header>
+<div id="sheet" class="noprint" hidden>
+  <div class="sheet-bar"><span class="small">항로 구간 상세</span><button id="sheetClose" aria-label="닫기">✕</button></div>
+  <div id="sheetBody"></div>
+</div>
 <div class="row noprint" id="pickRow" hidden>
   <span class="small grow" id="pickInfo">지도를 눌러 꼭짓점 추가</span>
   <button id="pickCancel">취소</button>

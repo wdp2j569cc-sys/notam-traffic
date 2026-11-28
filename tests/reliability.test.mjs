@@ -121,3 +121,23 @@ test('eAIP: 필수 장이 빠지면 해석 실패(기존 데이터 유지)', () 
   catch (e) { code = e.status; }
   assert.equal(code, 1);
 });
+
+// ───────── 항로 상세(ENR 3.1/3.3) ─────────
+test('항로 구간: 고도·MEA·방향별 순항고도·측방한계·비고 해석', async () => {
+  const A = await import('../scripts/parse-aip.mjs');
+  const ul = (u, l) => `<div class="UpperAndLower"><table><tbody><tr><td class="Upper"><span>${u}</span></td></tr><tr><td class="Lower"><span>${l}</span></td></tr></tbody></table></div>`;
+  const conv = `<table class="ENR-table"><tfoot><tr><td><span class="Remark-title">Point/Segment Remarks:</span><p>(1) AAA - BBB</p><p>Daegu ACC</p><p>FREQ : 128.70 MHz</p></td></tr></tfoot><tbody>
+    <tr class="Table-row-type-1"><td colspan="2"><p class="Route-designator line ">G597</p></td><td colspan="9">Route availability: </td></tr>
+    <tr class="Table-row-type-2 "><td>▲</td><td>AAA</td><td colspan="3">371000N 1240000E</td><td colspan="5"> </td><td> </td></tr>
+    <tr class="Table-row-type-3 "><td colspan="2"> </td><td>${ul('096°', '276°')}</td><td><span>19.9</span></td><td><span/></td><td>${ul('UNL', 'FL 150')}</td><td><p>1 500 ft AMSL</p></td><td><span>10</span></td><td><span></span></td><td><span>Even</span></td><td><p>(1)</p></td></tr>
+    <tr class="Table-row-type-2 "><td>∆</td><td>BBB</td><td colspan="3">371048N 1242453E</td><td colspan="5"> </td><td> </td></tr>
+    <tr class="Table-row-type-3 AmdtDeleted"><td colspan="2"> </td><td>${ul('1°', '2°')}</td><td><span>9</span></td><td></td><td>${ul('UNL', 'FL 100')}</td><td><p>1 ft AMSL</p></td><td>10</td><td>Odd</td><td>Even</td><td>(1)</td></tr>
+    </tbody></table>`;
+  const [r] = A.parseRoutes(conv, 'conv');
+  const s = r.segs[0];
+  assert.equal(r.id, 'G597');
+  assert.deepEqual([s.track, s.trackRev, s.dist, s.upper, s.lower, s.mea, s.lateral, s.flFwd, s.flRev, s.remark], ['096°', '276°', 19.9, 'UNL', 'FL 150', '1 500 ft AMSL', '10', null, 'Even', '1']);
+  assert.equal(s.lowerFt, 15000); assert.equal(s.meaFt, 1500);
+  assert.deepEqual(r.remarks['1'], ['AAA - BBB', 'Daegu ACC', 'FREQ : 128.70 MHz']);
+  assert.equal(r.points[0].type, 'compulsory');
+});

@@ -57,7 +57,7 @@ export function topLevel(html, tag) {
   return out;
 }
 /** 표의 행(최상위 tr) → [{cls, cells:[html]}] — 중첩 표(Upper/Lower)는 셀 안에 그대로 둠 */
-function rowsOf(html) {
+export function rowsOf(html) {
   const out = [];
   for (const tb of topLevel(html, 'table')) {
     for (const tr of topLevel(tb.inner.replace(/<\/?(?:thead|tbody|tfoot)\b[^>]*>/gi, ''), 'tr')) {
@@ -108,37 +108,80 @@ function upperLower(cellHtml) {
   const lo = (cellHtml.match(/<td class="Lower"[^>]*>([\s\S]*?)<\/td>/) || [])[1];
   return up !== undefined || lo !== undefined ? [textOf(up || ''), textOf(lo || '')] : null;
 }
+/** 표 아래(tfoot) 비고 → {notes, remarks:{번호: [줄...]}} */
+export function parseRouteRemarks(tfootHtml) {
+  const t = textOf(tfootHtml || '');
+  const lines = t.split('\n').map(x => x.replace(/\s+/g, ' ').trim()).filter(Boolean);
+  const notes = [], remarks = {};
+  let cur = null, inSeg = false;
+  for (const l of lines) {
+    if (/^Point\/Segment Remarks/i.test(l)) { inSeg = true; continue; }
+    const m = l.match(/^\((\d+)\)\s*(.*)$/);
+    if (inSeg && m) { cur = remarks[m[1]] = []; if (m[2]) cur.push(m[2]); continue; }
+    if (inSeg && cur) cur.push(l); else if (!/^Route Usage Notes/i.test(l)) notes.push(l);
+  }
+  return { notes: notes.slice(0, 12), remarks };
+}
+const clean = t => textOf(t || '').replace(/\s+/g, ' ').trim();
+const flSeries = t => /odd/i.test(t) ? 'Odd' : /even/i.test(t) ? 'Even' : null;
+
+/**
+ * 항로 표 해석. 표 하나에 항로 하나(또는 여럿)와 비고(tfoot)가 있음.
+ * 구간 열 — 재래식(ENR 3.1): 방위 | 거리 | COP | 상·하한 | 최저비행고도 | 측방한계 | FL↓ | FL↑ | 비고번호
+ *          RNAV(ENR 3.3):    방위 | 거리 | 상·하한 | FL↓ | FL↑ | 비고번호 | MEA(MOCA) | Critical DME | DME GAP
+ * FL↓ = 표 순서(앞 지점→뒤 지점) 방향의 순항고도 계열, FL↑ = 반대 방향. 빈칸이면 그 방향은 사용 안 함(일방향)
+ */
 export function parseRoutes(html, kind) {
   const routes = [];
-  let cur = null, last = null, seg = null;
-  for (const r of rowsOf(html)) {
-    if (/AmdtDeleted/.test(r.cls)) continue;
-    if (/Table-row-type-1/.test(r.cls)) {
-      const id = (r.cells[0] && (r.cells[0].match(/class="Route-designator[^"]*"[^>]*>([\s\S]*?)<\/p>/) || [])[1]) || '';
-      const name = textOf(id).trim();
-      if (!name) continue;
-      const spec = textOf(r.cells[0].replace(/<p class="Route-designator[\s\S]*?<\/p>/, '')).replace(/\s+/g, ' ').trim();
-      cur = { id: name, kind, spec, points: [], segs: [] };
-      routes.push(cur); last = null; seg = null;
-    } else if (/Table-row-type-2/.test(r.cls) && cur) {
-      const name = textOf(r.cells[1] || '').replace(/\s+/g, ' ').trim();
-      const c = coordsIn(textOf(r.cells[2] || ''))[0];
-      if (!c) continue;
-      const pt = { name, lat: c.lat, lon: c.lon };
-      if (last && seg) cur.segs.push(Object.assign({ from: cur.points.length - 1, to: cur.points.length }, seg));
-      cur.points.push(pt); last = pt; seg = null;
-    } else if (/Table-row-type-3/.test(r.cls) && cur) {
-      const ul = r.cells.map(upperLower).filter(Boolean);
-      const plain = r.cells.filter(c => !/UpperAndLower/.test(c)).map(c => textOf(c).replace(/\s+/g, ' ').trim());
-      const dist = plain.map(t => t.match(/^(\d+(?:\.\d+)?)$/)).find(Boolean);
-      const meaTxt = plain.find(t => /^(\d[\d ]*\s*ft\s*(AMSL|AGL)|FL\s*\d{2,3})$/i.test(t));
-      const lim = ul[1] || null, trk = ul[0] || null;
-      seg = {
-        track: trk ? trk[0] : null, dist: dist ? +dist[1] : null,
-        upper: lim ? lim[0] : null, lower: lim ? lim[1] : null, mea: meaTxt || null,
-        upperFt: lim ? numFt(lim[0]) : null, lowerFt: lim ? numFt(lim[1]) : null, meaFt: meaTxt ? numFt(meaTxt) : null
-      };
+  for (const tb of topLevel(html, 'table')) {
+    const tf = (tb.inner.match(/<tfoot[^>]*>([\s\S]*?)<\/tfoot>/) || [])[1] || '';
+    const rem = parseRouteRemarks(tf);
+    const body = tb.inner.replace(/<tfoot[^>]*>[\s\S]*?<\/tfoot>/, '').replace(/<\/?(?:thead|tbody)\b[^>]*>/gi, '');
+    let cur = null, seg = null;
+    for (const tr of topLevel(body, 'tr')) {
+      const cls = (tr.attrs.match(/class="([^"]*)"/) || [, ''])[1];
+      if (/AmdtDeleted/.test(cls)) continue;
+      const cells = topLevel(tr.inner, 'td').map(c => c.inner);
+      if (/Table-row-type-1/.test(cls)) {
+        const id = (cells[0] && (cells[0].match(/class="Route-designator[^"]*"[^>]*>([\s\S]*?)<\/p>/) || [])[1]) || '';
+        const name = textOf(id).trim();
+        if (!name) continue;
+        const spec = textOf(cells[0].replace(/<p class="Route-designator[\s\S]*?<\/p>/, '')).replace(/\s+/g, ' ').trim();
+        const avail = clean(cells[1]).replace(/^Route availability:\s*/i, '');
+        cur = { id: name, kind, spec, availability: avail || null, notes: rem.notes, remarks: rem.remarks, points: [], segs: [] };
+        routes.push(cur); seg = null;
+      } else if (/Table-row-type-2/.test(cls) && cur) {
+        const name = clean(cells[1]);
+        const c = coordsIn(textOf(cells[2] || ''))[0];
+        if (!c) continue;
+        const pt = { name, lat: c.lat, lon: c.lon, type: /▲/.test(cells[0] || '') ? 'compulsory' : /∆|△/.test(cells[0] || '') ? 'on-request' : null };
+        if (cur.points.length && seg) cur.segs.push(Object.assign({ from: cur.points.length - 1, to: cur.points.length }, seg));
+        cur.points.push(pt); seg = null;
+      } else if (/Table-row-type-3/.test(cls) && cur) {
+        const ul = i => upperLower(cells[i] || '') || [clean(cells[i]), ''];
+        const conv = kind === 'conv';
+        const [trk, trkRev] = ul(1), dist = parseFloat(clean(cells[2]));
+        const [up, lo] = ul(conv ? 4 : 3);
+        const meaRaw = clean(cells[conv ? 5 : 7]);
+        const mocaM = meaRaw.match(/\(([^)]+)\)/);
+        seg = {
+          track: trk || null, trackRev: trkRev || null, dist: isFinite(dist) ? dist : null,
+          cop: conv ? clean(cells[3]) || null : null,
+          upper: up || null, lower: lo || null,
+          mea: meaRaw.replace(/\(.*?\)/, '').trim() || null, moca: mocaM ? mocaM[1].trim() : null,
+          lateral: conv ? clean(cells[6]) || null : null,
+          flFwd: flSeries(clean(cells[conv ? 7 : 4])), flRev: flSeries(clean(cells[conv ? 8 : 5])),
+          remark: (clean(cells[conv ? 9 : 6]).match(/\d+/) || [null])[0],
+          criticalDme: conv ? null : clean(cells[8]) || null, dmeGap: conv ? null : clean(cells[9]) || null
+        };
+        seg.upperFt = numFt(seg.upper); seg.lowerFt = numFt(seg.lower); seg.meaFt = numFt(seg.mea);
+      }
     }
+  }
+  // 비고 중 실제로 쓰이는 번호만 남겨 용량 절약
+  for (const r of routes) {
+    const used = new Set(r.segs.map(s => s.remark).filter(Boolean));
+    r.remarks = Object.fromEntries(Object.entries(r.remarks || {}).filter(([k]) => used.has(k)).map(([k, v]) => [k, v.slice(0, 40)]));
   }
   return routes.filter(r => r.points.length >= 2);
 }
