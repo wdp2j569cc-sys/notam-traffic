@@ -1,6 +1,6 @@
 /* app.js — 내 주변 NOTAM 본체 (lock.js가 잠금 해제 후 불러옴) */
 'use strict';
-const APP_VER = 'v22';
+const APP_VER = 'v23';
 const VAPID_PUBLIC = 'BAD9VkAR9bCqI_1ssG26vBTq5G4qvh5gfQvUN70rpbKELZG3bid5gG3CsBB01m0A-EpKFjr7HxEpdfzb57w-xno';
 const AIM_URL = 'https://aim.koca.go.kr';
 const AIP_TYPES = {
@@ -30,10 +30,14 @@ function dataUrl() {
   // ?data= 는 같은 사이트 안의 상대 경로만 허용 (다른 출처의 가짜 목록으로 바꿔치기 방지)
   const custom = new URLSearchParams(location.search).get('data');
   if (custom && /^[\w./-]+$/.test(custom) && !custom.includes('..') && !custom.startsWith('/')) return custom;
+  // 중계 서버(Cloudflare)가 있으면 그곳에서, 없고 GitHub Pages면 예전 방식(raw), 둘 다 아니면 설정 필요(null)
+  if (state.relayUrl) return state.relayUrl.replace(/\/$/, '') + '/notams.json';
   const h = location.hostname, seg = location.pathname.split('/').filter(Boolean)[0];
   if (h.endsWith('.github.io') && seg) return `https://raw.githubusercontent.com/${h.split('.')[0]}/${seg}/notam-data/notams.json`;
-  return 'notams.json';
+  if (/^(localhost|127\.0\.0\.1)$/.test(h)) return 'notams.json';
+  return null;
 }
+const onGitHubPages = () => location.hostname.endsWith('.github.io');
 
 // ───────── 상태 ─────────
 const state = {
@@ -227,6 +231,11 @@ function render() {
     hideSections(); return;
   }
   const list = allNotams();
+  if (!list.length && !dataUrl()) {
+    drawMap([]); $('summary').textContent = '';
+    $('fresh').className = 'lv1'; $('fresh').innerHTML = relaySetupCard(); bindRelaySetup();
+    $('list').innerHTML = '<div class="empty">위에 중계 서버 주소를 넣으면 NOTAM을 받아 옵니다.</div>'; hideSections(); return;
+  }
   if (!list.length) {
     drawMap([]); $('summary').textContent = '';
     $('list').innerHTML = `<div class="empty">NOTAM 데이터가 없습니다.<br>${state.fetchErr ? '자동 수집 데이터를 받지 못했습니다. 아래에 원문을 붙여넣을 수 있습니다.' : '불러오는 중…'}</div>`;
@@ -276,6 +285,23 @@ function render() {
   drawMap(main.map((x, i) => ({ x, key: 'm' + i })));
   $('baseBtn').textContent = newCnt ? `✔ 지금까지 확인 (NEW ${newCnt})` : '✔ 지금까지 확인';
 }
+/** 처음 실행: 중계 서버 주소 입력 카드 */
+function relaySetupCard() {
+  return `<div><div class="cat">📡 중계 서버 주소를 넣어 주세요</div>
+    <div class="meta" style="margin:8px 0">이 앱은 Cloudflare 중계 서버에서 NOTAM과 실시간 항공기를 받습니다. Worker를 만든 뒤 나온 주소(<code>https://notam-relay.○○.workers.dev</code>)를 붙여넣으세요.</div>
+    <div class="row"><input id="relaySetup" class="grow" placeholder="https://notam-relay.○○.workers.dev" autocapitalize="off" autocorrect="off"><button id="relaySetupGo" class="main">저장</button></div>
+    <div class="small" id="relaySetupMsg" style="margin-top:6px"></div></div>`;
+}
+function bindRelaySetup() {
+  const go = document.getElementById('relaySetupGo'); if (!go) return;
+  go.onclick = () => {
+    const u = document.getElementById('relaySetup').value.trim().replace(/\/$/, '');
+    if (!/^https:\/\/[\w.-]+(\/[\w./-]*)?$/.test(u)) { document.getElementById('relaySetupMsg').innerHTML = '<span class="warn">https://로 시작하는 주소를 넣어 주세요</span>'; return; }
+    state.relayUrl = u; store.set('nn_relayUrl', u); $('relayUrl').value = u; traf.blocked.clear();
+    document.getElementById('relaySetupMsg').textContent = '확인 중…';
+    loadData(true); if (state.trafficOn) pollTraffic();
+  };
+}
 function section(id, arr, title, p) {
   $(id + 'Box').hidden = !arr.length;
   $(id + 'Sum').textContent = `${title} ${arr.length}건`;
@@ -295,6 +321,7 @@ function renderGone(base, ref, from, to, af, list) {
 }
 function renderFresh() {
   const el = $('fresh');
+  if (!state.data && !dataUrl()) return; // 설정 카드가 표시 중
   if (!state.data) { el.className = ''; return; }
   const m = (Date.now() - new Date(state.data.updated).getTime()) / 60000;
   const aim = `<a href="${AIM_URL}" target="_blank" rel="noopener">AIM Korea</a>`;
@@ -566,7 +593,11 @@ function printBrief() {
 // ───────── 알림(웹 푸시) ─────────
 function renderPush() {
   const standalone = navigator.standalone || matchMedia('(display-mode: standalone)').matches;
-  let h = `<p>저장한 기준(★ 지점·구역·경로) 근처에 <b>새 NOTAM이 나오면</b> 아이폰 알림을 받습니다. GitHub Actions가 수집할 때마다(약 15분) 비교해 보냅니다.</p>`;
+  if (!onGitHubPages()) {
+    $('pushTxt').innerHTML = '<p>새 NOTAM 푸시 알림은 Cloudflare 이전 후 <b>다음 단계에서 다시 켤 예정</b>입니다. 그동안은 앱을 열어 🆕·NEW 표시로 새 NOTAM을 확인하세요.</p>';
+    return;
+  }
+  let h = `<p>저장한 기준(★ 지점·구역·경로) 근처에 <b>새 NOTAM이 나오면</b> 아이폰 알림을 받습니다. 자동 수집 때마다(약 15분) 비교해 보냅니다.</p>`;
   if (!('serviceWorker' in navigator) || !('PushManager' in window)) h += `<p class="warn">이 환경은 웹 푸시를 지원하지 않습니다. iOS 16.4 이상에서 <b>홈 화면에 추가한 앱</b>으로 열어야 합니다.</p>`;
   else if (!standalone && /iPhone|iPad/.test(navigator.userAgent)) h += `<p class="warn">Safari 탭에서는 알림을 켤 수 없습니다. 공유 → 홈 화면에 추가 후, 홈 화면 아이콘으로 열어 주세요.</p>`;
   h += `<div id="pushMe"></div><div class="row"><button id="pushOn" class="main grow">알림 켜기 / 등록 정보 만들기</button></div><div id="pushOut"></div>`;
@@ -780,10 +811,12 @@ function renderAip(ref, af) {
   box.hidden = false;
   const t = `🛩 항로·고정 공역 ±${state.radius} NM: ${list.length}개` + (inCnt ? ` · <span style="color:var(--red)">겹침 ${inCnt}</span>` : '') + (altSet ? ` · 고도 겹침 ${altCnt}` : '');
   // 데이터 기준일·갱신 시각과 오래됨 경고
-  const genMs = new Date(state.aip.generated).getTime(), ageD = (Date.now() - genMs) / 864e5;
-  const old = !isFinite(ageD) || ageD > 10;
+  // 개정 주기(AIRAC 28일) 기준: 발효일로부터 35일이 지나면 새 개정이 나왔을 수 있음
+  const genMs = new Date(state.aip.generated).getTime();
+  const effMs = state.aip.effective ? Date.parse(state.aip.effective) : genMs, ageD = (Date.now() - effMs) / 864e5;
+  const old = !isFinite(ageD) || ageD > 35;
   const meta = `<div class="small" style="padding:4px 2px">${old ? '<span class="warn">⚠︎ </span>' : ''}eAIP ${esc(state.aip.package || '?')}${state.aip.effective ? ` (발효 ${esc(state.aip.effective)})` : ''} · 갱신 ${isFinite(genMs) ? ago(state.aip.generated) : '?'}` +
-    (old ? ' — <span class="warn">갱신이 지연되었습니다. 최신 AIP 개정을 직접 확인하세요.</span>' : '') + (state.aipErr ? ` · <span class="warn">최신본 받기 실패(${esc(state.aipErr)})</span>` : '') + '</div>';
+    (old ? ' — <span class="warn">새 AIRAC 개정이 나왔을 수 있습니다. 최신 AIP 개정을 직접 확인하고 앱 파일을 갱신하세요.</span>' : '') + (state.aipErr ? ` · <span class="warn">최신본 받기 실패(${esc(state.aipErr)})</span>` : '') + '</div>';
   $('aipSum').innerHTML = t + (old ? ' <span class="warn">⚠︎</span>' : ''); $('aipTitle').innerHTML = t;
   if (!list.length) { $('aipList').innerHTML = meta + '<div class="small" style="padding:6px 2px">기준 범위 안에 항로·고정 공역이 없습니다.</div>'; return; }
   aipRowSeg = {};
@@ -951,6 +984,7 @@ $('trafficBtn').onclick = () => {
   state.relayUrl = u;
   store.set('nn_tAlertNm', state.tAlertNm); store.set('nn_tAlertFt', state.tAlertFt); store.set('nn_relayUrl', state.relayUrl);
   traf.blocked.clear(); if (state.trafficOn) pollTraffic();
+  loadData(true);
 });
 
 async function loadData(manual) {
@@ -959,8 +993,9 @@ async function loadData(manual) {
   const before = state.data ? state.data.updated : null;
   try {
     const u = dataUrl();
+    if (!u) throw new Error('중계 서버 주소 필요');
     const r = await fetch(u + (u.includes('?') ? '&' : '?') + 't=' + Math.floor(Date.now() / 60000), { cache: 'no-store' });
-    if (!r.ok) throw new Error(r.status === 404 ? '데이터 없음(Actions 실행 전)' : 'HTTP ' + r.status);
+    if (!r.ok) throw new Error(r.status === 503 ? '중계 서버가 아직 수집 전' : r.status === 403 ? '중계 서버가 이 앱 주소를 허용하지 않음' : r.status === 404 ? '데이터 없음' : 'HTTP ' + r.status);
     const d = await r.json();
     // 비었거나 수집 시각이 이상한 파일은 받지 않고 기존 데이터를 유지
     if (!Array.isArray(d.notams) || !d.notams.length || !isFinite(new Date(d.updated).getTime())) throw new Error('데이터 파일 오류');
@@ -989,15 +1024,15 @@ function toast(msg) {
 }
 function locate() {
   if (!navigator.geolocation) return;
-  $('locBtn').textContent = '📍 확인 중…';
+  $('locBtn').textContent = '📍 …';
   navigator.geolocation.getCurrentPosition(p => {
     state.pos = { lat: p.coords.latitude, lon: p.coords.longitude, acc: p.coords.accuracy, t: new Date().toISOString() };
     store.set('nn_pos', state.pos);
-    $('locBtn').textContent = '📍 내 위치';
+    $('locBtn').textContent = '📍 위치';
     if (state.mode === 'gps') drawMap.fitted = null;
     render();
   }, err => {
-    $('locBtn').textContent = '📍 내 위치';
+    $('locBtn').textContent = '📍 위치';
     if (state.mode === 'gps') {
       const msg = err.code === 1 ? '위치 권한이 거부됨: 설정 › 개인정보 보호 › 위치 서비스 › Safari 웹사이트 › "앱을 사용하는 동안"' : '위치를 가져오지 못했습니다';
       $('status').innerHTML = `<span class="warn">${msg}</span>` + (state.pos ? ' — 마지막 위치 사용' : '');

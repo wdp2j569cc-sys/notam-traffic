@@ -1,13 +1,14 @@
 // GitHub Actions에서 주기적으로 실행: FAA NOTAM Search(키 불필요)에서 NOTAM 원문을 받아 notams.json으로 저장.
 // 사용: node scripts/fetch-notams.mjs [locations.txt] [out.json]
 import { readFileSync, writeFileSync, existsSync } from 'node:fs';
+// @@CORE-START — 여기부터 @@CORE-END까지는 Cloudflare Worker(cloudflare/relay-worker.js)에도 그대로 들어감 (Node 전용 기능 쓰지 말 것)
 
 const SEARCH_URL = 'https://notams.aim.faa.gov/notamSearch/search';
 const BATCH = 10;        // 한 번에 묻는 위치지시자 수
 const PAGE = 30;         // FAA 검색 페이지 크기
 const MAX_PAGES = 40;
 const REQ_TIMEOUT = 30000;                                      // 요청 하나당 최대 30초
-const DEADLINE_MS = +(process.env.FETCH_DEADLINE_MS || 8 * 60000); // 한 회차 전체 최대 8분
+const DEADLINE_MS = +((typeof process !== 'undefined' && process.env && process.env.FETCH_DEADLINE_MS) || 8 * 60000); // 한 회차 전체 최대 8분
 
 /** 시간 제한을 건 fetch (응답이 멈춰도 30초 뒤 실패 처리) */
 function withTimeout(fetchImpl) {
@@ -202,6 +203,27 @@ export async function fetchDins(locations, fetchImpl = fetch, log = console.log)
   return { notams: [...texts.values()], errors };
 }
 
+/** 수집 결과 + 직전 데이터 → 게시할 notams.json 객체 (실패 위치는 직전 것 유지, 위치별 마지막 정상 수집 시각) */
+export function assemble(a, prev, locations, nowIso) {
+  const failedSet = new Set(a.failed);
+  const notams = a.notams.slice();   // 받은 것 + 실패 위치의 직전 것 (합집합, 보수적)
+  let reused = 0;
+  if (failedSet.size && prev) {
+    const keep = (prev.notams || []).filter(r => locationsOf(r).some(l => failedSet.has(l)));
+    const seen = new Set(notams.map(t => t.replace(/\s+/g, ' ')));
+    for (const r of keep) if (!seen.has(r.replace(/\s+/g, ' '))) { notams.push(r); reused++; }
+  }
+  const prevStatus = (prev && prev.locStatus) || {};
+  const counts = countByLocation(notams);
+  const locStatus = {};
+  for (const l of locations) {
+    locStatus[l] = failedSet.has(l) ? { lastOk: prevStatus[l] ? prevStatus[l].lastOk : (prev ? prev.updated : null), count: counts.get(l) || 0, failed: true }
+      : { lastOk: nowIso, count: counts.get(l) || 0 };
+  }
+  return { updated: nowIso, source: [...a.sources].join(' + ') || 'FAA', locations, failedLocations: a.failed, reused, locStatus, count: notams.length, errors: a.errors, notams };
+}
+// @@CORE-END
+
 if (import.meta.url === `file://${process.argv[1]}`) {
   const locFile = process.argv[2] || 'notam-locations.txt';
   const out = process.argv[3] || 'notams.json';
@@ -216,27 +238,9 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     console.error('NOTAM을 하나도 받지 못했습니다. 기존 데이터를 유지합니다.');
     process.exit(1);
   }
-  const failedSet = new Set(a.failed);
-  // 실패·의심 위치는 받은 것을 버리고 직전 수집본의 NOTAM을 그대로 유지 (사라진 것처럼 보이지 않게) — 앱에 경고 표시
-  let notams = a.notams.slice(), reused = 0;   // 받은 것 + 실패 위치의 직전 것 (합집합, 보수적)
-  if (failedSet.size && prev) {
-    const keep = (prev.notams || []).filter(r => locationsOf(r).some(l => failedSet.has(l)));
-    const seen = new Set(notams.map(t => t.replace(/\s+/g, ' ')));
-    for (const r of keep) if (!seen.has(r.replace(/\s+/g, ' '))) { notams.push(r); reused++; }
-    console.error(`실패한 위치 ${a.failed.join(',')} — 직전 수집본(${prev.updated}) NOTAM ${reused}건 유지`);
-  }
-  // 위치별 마지막 성공 시각 (실패 위치는 직전 값 유지)
-  const now = new Date().toISOString();
-  const prevStatus = (prev && prev.locStatus) || {};
-  const counts = countByLocation(notams);
-  const locStatus = {};
-  for (const l of locations) {
-    locStatus[l] = failedSet.has(l) ? { lastOk: prevStatus[l] ? prevStatus[l].lastOk : (prev ? prev.updated : null), count: counts.get(l) || 0, failed: true }
-      : { lastOk: now, count: counts.get(l) || 0 };
-  }
-  writeFileSync(out, JSON.stringify({
-    updated: now, source: [...a.sources].join(' + ') || 'FAA',
-    locations, failedLocations: a.failed, reused, locStatus, count: notams.length, errors: a.errors, notams
-  }));
+  const data = assemble(a, prev, locations, new Date().toISOString());
+  if (data.reused) console.error(`실패한 위치 ${a.failed.join(',')} — 직전 수집본(${prev.updated}) NOTAM ${data.reused}건 유지`);
+  writeFileSync(out, JSON.stringify(data));
+  const notams = data.notams;
   console.log(`저장: ${out} (${notams.length}건${a.failed.length ? `, 실패 위치 ${a.failed.length}개` : ''})`);
 }
