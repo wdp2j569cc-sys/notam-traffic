@@ -1,6 +1,6 @@
 /* app.js — 내 주변 NOTAM 본체 (lock.js가 잠금 해제 후 불러옴) */
 'use strict';
-const APP_VER = 'v19';
+const APP_VER = 'v20';
 const VAPID_PUBLIC = 'BAD9VkAR9bCqI_1ssG26vBTq5G4qvh5gfQvUN70rpbKELZG3bid5gG3CsBB01m0A-EpKFjr7HxEpdfzb57w-xno';
 const AIM_URL = 'https://aim.koca.go.kr';
 const AIP_TYPES = {
@@ -641,7 +641,7 @@ function aipUrl() {
 }
 async function loadAip() {
   try {
-    const r = await fetch(aipUrl() + '?t=' + Math.floor(Date.now() / 3600e3), { cache: 'no-store' });
+    const r = await fetch(aipUrl() + '?t=' + Math.floor(Date.now() / 300e3), { cache: 'no-store' });
     if (!r.ok) throw new Error('HTTP ' + r.status);
     const d = await r.json();
     if (!Array.isArray(d.routes) || !Array.isArray(d.airspaces) || !d.routes.length || !d.airspaces.length || !isFinite(new Date(d.generated).getTime())) throw new Error('데이터 파일 오류');
@@ -988,7 +988,7 @@ $('baseBtn').onclick = () => {
   setBaseline(); render();
 };
 $('printBtn').onclick = printBrief;
-$('refreshBtn').onclick = () => loadData(true);
+$('refreshBtn').onclick = () => { loadData(true); loadAip(); };
 $('lockBtn').onclick = () => { if (window.SECURE) SECURE.lock(); };
 function renderLockBox() {
   if (!window.SECURE) { $('lockBox').hidden = true; return; }
