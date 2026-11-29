@@ -1,6 +1,6 @@
 /* app.js — 내 주변 NOTAM 본체 (lock.js가 잠금 해제 후 불러옴) */
 'use strict';
-const APP_VER = 'v23';
+const APP_VER = 'v24';
 const VAPID_PUBLIC = 'BAD9VkAR9bCqI_1ssG26vBTq5G4qvh5gfQvUN70rpbKELZG3bid5gG3CsBB01m0A-EpKFjr7HxEpdfzb57w-xno';
 const AIM_URL = 'https://aim.koca.go.kr';
 const AIP_TYPES = {
@@ -30,10 +30,10 @@ function dataUrl() {
   // ?data= 는 같은 사이트 안의 상대 경로만 허용 (다른 출처의 가짜 목록으로 바꿔치기 방지)
   const custom = new URLSearchParams(location.search).get('data');
   if (custom && /^[\w./-]+$/.test(custom) && !custom.includes('..') && !custom.startsWith('/')) return custom;
-  // 중계 서버(Cloudflare)가 있으면 그곳에서, 없고 GitHub Pages면 예전 방식(raw), 둘 다 아니면 설정 필요(null)
-  if (state.relayUrl) return state.relayUrl.replace(/\/$/, '') + '/notams.json';
+  // GitHub Pages면 GitHub Actions 수집본(raw), 그 밖(Cloudflare 등)은 중계 서버, 둘 다 아니면 설정 필요(null)
   const h = location.hostname, seg = location.pathname.split('/').filter(Boolean)[0];
   if (h.endsWith('.github.io') && seg) return `https://raw.githubusercontent.com/${h.split('.')[0]}/${seg}/notam-data/notams.json`;
+  if (state.relayUrl) return state.relayUrl.replace(/\/$/, '') + '/notams.json';
   if (/^(localhost|127\.0\.0\.1)$/.test(h)) return 'notams.json';
   return null;
 }
@@ -332,11 +332,11 @@ function renderFresh() {
     const oks = f.map(l => ls[l] && ls[l].lastOk).filter(Boolean).map(t => new Date(t).getTime()).filter(isFinite);
     const oldest = oks.length ? Math.min(...oks) : null;
     const since = oldest ? `마지막 정상 수집 ${kstStr(oldest)} KST(${ago(new Date(oldest).toISOString())})` : '마지막 정상 수집 시각 모름';
-    el.innerHTML = `⚠︎ 최근 수집에서 <b>${esc(f.slice(0, 4).join(', '))}${f.length > 4 ? ` 외 ${f.length - 4}곳` : ''}</b>의 NOTAM을 받지 못했습니다. 이 위치는 이전 수집본(${state.data.reused}건, ${since})을 표시 중이며 그 뒤 새로 나오거나 취소된 것이 빠져 있을 수 있습니다. 비행 전 ${aim}에서 확인하세요.` + (m > 35 ? ` (데이터 ${ago(state.data.updated)})` : '');
+    el.innerHTML = `⚠︎ 최근 수집에서 <b>${esc(f.slice(0, 4).join(', '))}${f.length > 4 ? ` 외 ${f.length - 4}곳` : ''}</b>의 NOTAM을 받지 못했습니다. 이 위치는 이전 수집본(${state.data.reused}건, ${since})을 표시 중이며 그 뒤 새로 나오거나 취소된 것이 빠져 있을 수 있습니다. 비행 전 ${aim}에서 확인하세요.` + (m > 90 ? ` (데이터 ${ago(state.data.updated)})` : '');
     return;
   }
-  if (m > 90) { el.className = 'lv2'; el.innerHTML = `⚠︎ 데이터가 ${ago(state.data.updated)} 것입니다. 이후 발행·취소분이 빠져 있을 수 있습니다. 비행 전 ${aim}에서 최종 확인하세요.`; }
-  else if (m > 35) { el.className = 'lv1'; el.innerHTML = `데이터 ${ago(state.data.updated)} · 자동 갱신이 지연되고 있습니다. 비행 전 ${aim} 최종 확인.`; }
+  if (m > 180) { el.className = 'lv2'; el.innerHTML = `⚠︎ 데이터가 ${ago(state.data.updated)} 것입니다. 이후 발행·취소분이 빠져 있을 수 있습니다. 비행 전 ${aim}에서 최종 확인하세요.`; }
+  else if (m > 90) { el.className = 'lv1'; el.innerHTML = `데이터 ${ago(state.data.updated)} · 자동 갱신이 지연되고 있습니다. 비행 전 ${aim} 최종 확인.`; }
   else if (state.op) { el.className = 'lv1'; el.innerHTML = `수행 전 ${aim} 최종 확인 · 데이터 ${ago(state.data.updated)}`; }
   else el.className = '';
 }
@@ -597,7 +597,7 @@ function renderPush() {
     $('pushTxt').innerHTML = '<p>새 NOTAM 푸시 알림은 Cloudflare 이전 후 <b>다음 단계에서 다시 켤 예정</b>입니다. 그동안은 앱을 열어 🆕·NEW 표시로 새 NOTAM을 확인하세요.</p>';
     return;
   }
-  let h = `<p>저장한 기준(★ 지점·구역·경로) 근처에 <b>새 NOTAM이 나오면</b> 아이폰 알림을 받습니다. 자동 수집 때마다(약 15분) 비교해 보냅니다.</p>`;
+  let h = `<p>저장한 기준(★ 지점·구역·경로) 근처에 <b>새 NOTAM이 나오면</b> 아이폰 알림을 받습니다. 자동 수집 때마다(약 1시간) 비교해 보냅니다.</p>`;
   if (!('serviceWorker' in navigator) || !('PushManager' in window)) h += `<p class="warn">이 환경은 웹 푸시를 지원하지 않습니다. iOS 16.4 이상에서 <b>홈 화면에 추가한 앱</b>으로 열어야 합니다.</p>`;
   else if (!standalone && /iPhone|iPad/.test(navigator.userAgent)) h += `<p class="warn">Safari 탭에서는 알림을 켤 수 없습니다. 공유 → 홈 화면에 추가 후, 홈 화면 아이콘으로 열어 주세요.</p>`;
   h += `<div id="pushMe"></div><div class="row"><button id="pushOn" class="main grow">알림 켜기 / 등록 정보 만들기</button></div><div id="pushOut"></div>`;
@@ -655,7 +655,7 @@ function renderInfo() {
     · <b>AIP 고정 공역</b> — 금지구역(P-73 등)·제한구역(R)·위험구역(D)·군작전구역(MOA)·관제권 등 상시 공역은 NOTAM이 아니어서 표시되지 않습니다. AIP ENR 5·항공지도로 따로 확인하세요.<br>
     · 드론(초경량비행장치) 비행승인·촬영허가, 지방항공청 협의 사항<br>
     · SNOWTAM·ASHTAM, 기상(METAR/TAF/SIGMET)<br>
-    · 수집 지연·실패 시 최근 15분~수 시간의 신규·취소분</p>
+    · 수집 지연·실패 시 최근 1시간~수 시간의 신규·취소분</p>
     <p><b>항로·고정 공역 레이어</b>: ${state.aip ? `AIM Korea eAIP ${esc(state.aip.package || '')} (ENR 3.1·3.3 항로, 5.1 P/R/D, 5.2 MOA, 5.3 CATA, 5.5 UA, 2.1 TMA) — 항로 ${state.aip.routes.length}개, 공역 ${state.aip.airspaces.length}개` : '불러오지 못함'}.
     관제권(CTR)·비행장교통구역(ATZ)·제주 Class B 등 AD 2/ENR 2.2 공역은 아직 포함되지 않습니다. "경계 근사" 표시는 해안선·분계선·호(arc)를 직선으로 근사한 것입니다.</p>
     <p>최종 확인: <a href="${AIM_URL}" target="_blank" rel="noopener" style="color:var(--acc)">AIM Korea</a></p>`;

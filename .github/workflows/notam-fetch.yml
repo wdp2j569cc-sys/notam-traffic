@@ -1,26 +1,22 @@
 name: NOTAM 자동 수집
 
-# GitHub 예약 실행은 부하가 많으면 몇 시간씩 밀리거나 건너뛰어서(실측 4~12시간 간격),
-# 한 번 실행되면 15분 간격으로 약 5시간 40분 동안 반복 수집하고, 끝날 때 다음 실행을 스스로 시작한다.
-# 연쇄가 끊기면 아래 예약 실행(3시간마다)이 다시 시작한다.
+# 1시간에 한 번 예약 실행해 한 번만 수집한다 (실행 1~3분).
+# 스스로 다음 실행을 시작하거나 몇 시간씩 반복하는 방식은 쓰지 않는다 (계정 제한 방지).
+# GitHub 예약 실행은 부하가 많으면 늦어질 수 있다 → 앱 위쪽 데이터 시각을 확인.
 # 멈추려면: Actions 탭 → NOTAM 자동 수집 → ⋯ → Disable workflow
 
 on:
   schedule:
-    - cron: '17 */3 * * *'   # 연쇄 복구용 예비 실행
+    - cron: '23 * * * *'
   workflow_dispatch:
     inputs:
       test_push:
         description: '시험 알림 보내기 (등록된 모든 기기에)'
         type: boolean
         default: false
-      loop_min:
-        description: '반복 수집 시간(분, 최대 340)'
-        default: '340'
 
 permissions:
   contents: write
-  actions: write
 
 concurrency:
   group: notam-fetch
@@ -29,31 +25,17 @@ concurrency:
 jobs:
   fetch:
     runs-on: ubuntu-latest
-    timeout-minutes: 355
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: 15분마다 반복 수집
-        # 단계 시간 제한: 넘으면 '실패'로 끝나 아래 연쇄 단계가 실행됨 (작업 전체 시간 초과는 연쇄가 끊김)
-        timeout-minutes: 345
+      - name: 수집 (1회)
         env:
-          LOOP_MIN: ${{ inputs.loop_min || '340' }}
-          INTERVAL_MIN: '15'
+          LOOP_MIN: '0'
           GH_PUSH_URL: https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git
           PUSH_TARGETS: ${{ secrets.PUSH_TARGETS }}
           VAPID_PRIVATE_KEY: ${{ secrets.VAPID_PRIVATE_KEY }}
           TEST_PUSH: ${{ inputs.test_push || false }}
         run: bash scripts/collect-loop.sh
-      - name: 다음 실행 시작 (연쇄)
-        # 수동 취소(cancelled) 때는 이어가지 않음
-        if: ${{ success() || failure() }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          for n in 1 2 3 4 5; do
-            gh workflow run notam-fetch.yml --ref "${{ github.ref_name }}" -f loop_min=340 && exit 0
-            echo "다음 실행 시작 실패 (${n}회) — 30초 후 재시도"; sleep 30
-          done
-          exit 1

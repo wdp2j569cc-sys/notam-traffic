@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 15분마다 NOTAM 수집을 반복 (GitHub 예약 실행이 몇 시간씩 밀리는 문제 대응)
+# NOTAM 수집 (LOOP_MIN=0이면 1회만 — 현재 워크플로는 1시간 예약 실행으로 1회만 씀)
 # 환경변수: LOOP_MIN(반복할 총 시간, 분, 최대 340), INTERVAL_MIN(간격, 분), GH_PUSH_URL(notam-data 푸시 주소),
 #           PUSH_TARGETS·VAPID_PRIVATE_KEY(선택), TEST_PUSH(true면 첫 회에 시험 알림)
 set -u
