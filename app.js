@@ -1,6 +1,6 @@
 /* app.js — 내 주변 NOTAM 본체 (lock.js가 잠금 해제 후 불러옴) */
 'use strict';
-const APP_VER = 'v24';
+const APP_VER = 'v25';
 const VAPID_PUBLIC = 'BAD9VkAR9bCqI_1ssG26vBTq5G4qvh5gfQvUN70rpbKELZG3bid5gG3CsBB01m0A-EpKFjr7HxEpdfzb57w-xno';
 const AIM_URL = 'https://aim.koca.go.kr';
 const AIP_TYPES = {
@@ -721,11 +721,11 @@ function segPopup(r, sg) {
   const remLines = rem.filter((l, i) => !(i === 0 && / - /.test(l)));
   const unit = remLines.find(l => /\b(ACC|APP|FIC|Approach|Control)\b/i.test(l));
   row('관제기관', unit ? esc(unit) : '');
-  const allSegs = r.segs.map(s2 => {
+  const allSegs = r.segs.map((s2, si) => {
     const p = r.points[s2.from].name, q = r.points[s2.to].name;
     const dirs = s2.flFwd === undefined && s2.flRev === undefined ? '?' : (s2.flFwd ? '↓' + s2.flFwd[0] : '') + (s2.flRev ? ' ↑' + s2.flRev[0] : '');
     const sh = t => fmtAltTxt(String(t || '').replace(/\s*ft\s*AMSL/i, ''));
-    return `<tr${s2 === sg ? ' class="cur"' : ''}><td>${esc(p)}–${esc(q)}</td><td>${sh(s2.lower || '?')}~${sh(s2.upper || '?')}</td><td>${sh(s2.mea || '')}</td><td>${dirs.trim() || '-'}</td></tr>`;
+    return `<tr data-seg="${si}"${s2 === sg ? ' class="cur"' : ''}><td>${esc(p)}–${esc(q)}</td><td>${sh(s2.lower || '?')}~${sh(s2.upper || '?')}</td><td>${sh(s2.mea || '')}</td><td>${dirs.trim() || '-'}</td></tr>`;
   }).join('');
   return `<div class="rp"><div class="rp-h"><b>${esc(r.id)}</b> ${esc(r.spec || '')} <span class="small">${r.kind === 'rnav' ? 'RNAV 항로' : '재래식 항로'}</span></div>
     <div class="rp-seg">${esc(a.name)} → ${esc(b.name)}</div>
@@ -733,22 +733,85 @@ function segPopup(r, sg) {
     ${remLines.length ? `<details><summary>관제·주파수·공역등급·비고</summary><div class="rp-rem">${remLines.map(esc).join('<br>')}</div></details>` : ''}
     ${r.notes && r.notes.length ? `<details><summary>항로 이용 주의</summary><div class="rp-rem">${r.notes.map(esc).join('<br>')}</div></details>` : ''}
     <details><summary>전 구간 ${r.segs.length}개 (고도·방향)</summary><table class="rp-all"><tr><th>구간</th><th>하한~상한</th><th>MEA</th><th>방향</th></tr>${allSegs}</table>
-    <div class="small">고도 단위: 숫자는 ft AMSL, FL은 비행고도 · 방향: ↓ 표 순서(앞→뒤), ↑ 반대, O=홀수 E=짝수 고도</div></details>
+    <div class="small">행을 누르면 그 구간으로 이동 · 고도 단위: 숫자는 ft AMSL, FL은 비행고도 · 방향: ↓ 표 순서(앞→뒤), ↑ 반대, O=홀수 E=짝수 고도</div></details>
     <div class="small" style="margin-top:4px">eAIP ${esc(state.aip.package || '')} ${r.kind === 'rnav' ? 'ENR 3.3' : 'ENR 3.1'} · 공식 AIP로 최종 확인</div></div>`;
 }
 // 항로 구간 상세는 지도 안 팝업 대신 화면 아래 시트로 (내용이 길어도 잘리지 않게)
-let selLayer = null;
-function showRouteSheet(r, sg) {
-  const sh = $('sheet');
-  $('sheetBody').innerHTML = segPopup(r, sg);
-  sh.hidden = false;
-  if (selLayer) map.removeLayer(selLayer);
-  const a = r.points[sg.from], b = r.points[sg.to];
-  selLayer = L.polyline([[a.lat, a.lon], [b.lat, b.lon]], { color: '#ffd600', weight: 7, opacity: .9, interactive: false }).addTo(map);
-  document.querySelector('main').style.paddingBottom = '60vh';
+let selLayer = null, sheetCtx = null;
+const shAlt = t => fmtAltTxt(String(t || '?').replace(/\s*ft\s*AMSL/i, ''));
+function segLabel(r, sg) {
+  return `<b>${esc(r.id)}</b> ${shAlt(sg.lower)}~${shAlt(sg.upper)}${sg.mea ? ` · MEA ${shAlt(sg.mea)}` : ''}`;
 }
+/** 누른 곳 근처(화면 px 기준)의 항로들 — 항로마다 가장 가까운 구간 하나 */
+function routesNear(latlng, px) {
+  if (!state.aip || !map) return [];
+  const p = map.latLngToLayerPoint(latlng), best = {};
+  for (const r of state.aip.routes) for (const sg of r.segs) {
+    const a = r.points[sg.from], b = r.points[sg.to];
+    const d = L.LineUtil.pointToSegmentDistance(p, map.latLngToLayerPoint([a.lat, a.lon]), map.latLngToLayerPoint([b.lat, b.lon]));
+    const k = r.kind + '|' + r.id;
+    if (d <= px && (!best[k] || d < best[k].d)) best[k] = { r, sg, d };
+  }
+  return Object.values(best).sort((x, y) => x.d - y.d);
+}
+function pickRouteAt(latlng, r, sg) {
+  const c = routesNear(latlng, 16);
+  if (c.length <= 1) { showRouteSheet(r, sg); return; }
+  // 여러 항로가 겹친 곳: 고르게 함
+  sheetCtx = { choices: c };
+  $('sheetTitle').textContent = `이 지점의 항로 ${c.length}개 — 하나를 고르세요`;
+  $('sheetBody').innerHTML = '<div class="rp-pick">' + c.map((x, i) => {
+    const a = x.r.points[x.sg.from], b = x.r.points[x.sg.to];
+    return `<button data-pick="${i}"><span><b>${esc(x.r.id)}</b> <span class="small">${x.r.kind === 'rnav' ? 'RNAV' : '재래식'}</span></span>
+      <span class="small">${esc(a.name)} → ${esc(b.name)} · ${shAlt(x.sg.lower)}~${shAlt(x.sg.upper)}${x.sg.mea ? ' · MEA ' + shAlt(x.sg.mea) : ''}</span></button>`;
+  }).join('') + '</div>';
+  openSheet();
+  drawSel(c.map(x => x.r), null);
+}
+function drawSel(routes, cur) {
+  if (selLayer) map.removeLayer(selLayer);
+  selLayer = L.featureGroup().addTo(map);
+  for (const r of routes) {
+    // 항로 전체를 옅게, 지점 이름 표시
+    L.polyline(r.points.map(p => [p.lat, p.lon]), { color: '#ffd600', weight: 4, opacity: .45, interactive: false }).addTo(selLayer);
+    if (cur) r.points.forEach(p => L.circleMarker([p.lat, p.lon], { radius: 3.5, color: '#ffd600', weight: 1.5, fillColor: '#0f1419', fillOpacity: 1, interactive: false })
+      .bindTooltip(esc(p.name), { permanent: true, direction: 'right', offset: [5, 0], className: 'wplabel' }).addTo(selLayer));
+  }
+  if (cur) {
+    const a = cur.r.points[cur.sg.from], b = cur.r.points[cur.sg.to];
+    L.polyline([[a.lat, a.lon], [b.lat, b.lon]], { color: '#ffd600', weight: 8, opacity: .95, interactive: false }).addTo(selLayer);
+    // 지도 위에 구간 요약(항로·고도·MEA)을 바로 표시
+    L.marker([(a.lat + b.lat) / 2, (a.lon + b.lon) / 2], { opacity: 0, interactive: false })
+      .bindTooltip(segLabel(cur.r, cur.sg), { permanent: true, direction: 'top', offset: [0, -6], className: 'seglabel' }).addTo(selLayer);
+  }
+}
+function openSheet() { $('sheet').hidden = false; document.querySelector('main').style.paddingBottom = '60vh'; }
+function showRouteSheet(r, sg, fit) {
+  const i = r.segs.indexOf(sg);
+  sheetCtx = { r, i };
+  $('sheetTitle').textContent = `${r.id} 구간 ${i + 1}/${r.segs.length}`;
+  const nav = `<div class="rp-nav"><button data-nav="-1"${i <= 0 ? ' disabled' : ''}>◀ 이전 구간</button><button data-nav="1"${i >= r.segs.length - 1 ? ' disabled' : ''}>다음 구간 ▶</button></div>`;
+  $('sheetBody').innerHTML = nav + segPopup(r, sg);
+  $('sheet').scrollTop = 0;
+  openSheet();
+  drawSel([r], { r, sg });
+  if (fit) {
+    // 시트에 가리지 않게 지도 위쪽에 구간을 맞춤
+    const a = r.points[sg.from], b = r.points[sg.to];
+    const bounds = L.latLngBounds([[a.lat, a.lon], [b.lat, b.lon]]);
+    const mh = map.getSize().y, mapTop = $('map').getBoundingClientRect().top;
+    const hidden = Math.max(0, Math.min(mh, mapTop + mh - (window.innerHeight - $('sheet').offsetHeight)));
+    map.fitBounds(bounds, { paddingTopLeft: [40, 40], paddingBottomRight: [40, Math.min(mh - 80, hidden + 40)], maxZoom: Math.max(map.getZoom(), 8), animate: false });
+  }
+}
+$('sheetBody').addEventListener('click', e => {
+  const nv = e.target.closest('[data-nav]'), pk = e.target.closest('[data-pick]'), sgRow = e.target.closest('[data-seg]');
+  if (nv && sheetCtx && sheetCtx.r) { const j = sheetCtx.i + +nv.dataset.nav; if (sheetCtx.r.segs[j]) showRouteSheet(sheetCtx.r, sheetCtx.r.segs[j], true); }
+  else if (pk && sheetCtx && sheetCtx.choices) { const x = sheetCtx.choices[+pk.dataset.pick]; if (x) showRouteSheet(x.r, x.sg); }
+  else if (sgRow && sheetCtx && sheetCtx.r) { const s2 = sheetCtx.r.segs[+sgRow.dataset.seg]; if (s2) showRouteSheet(sheetCtx.r, s2, true); }
+});
 function closeSheet() {
-  $('sheet').hidden = true;
+  $('sheet').hidden = true; sheetCtx = null;
   if (selLayer) { map.removeLayer(selLayer); selLayer = null; }
   document.querySelector('main').style.paddingBottom = '';
 }
@@ -784,9 +847,12 @@ function buildAipLayers() {
   }
   for (const r of state.aip.routes) {
     const col = r.kind === 'rnav' ? '#26c6da' : '#00838f';
-    const parts = r.segs.map(sg => {
-      const a = r.points[sg.from], b = r.points[sg.to];
-      return L.polyline([[a.lat, a.lon], [b.lat, b.lon]], Object.assign({ color: col, weight: 2, opacity: .85 }, opt)).on('click', e => { L.DomEvent.stopPropagation(e); showRouteSheet(r, sg); });
+    const parts = [];
+    r.segs.forEach(sg => {
+      const a = r.points[sg.from], b = r.points[sg.to], ll = [[a.lat, a.lon], [b.lat, b.lon]];
+      parts.push(L.polyline(ll, Object.assign({ color: col, weight: 2, opacity: .85, interactive: false }, opt)));
+      // 손가락으로 누르기 쉽게 투명한 굵은 선(약 24px)으로 터치 영역을 넓힘
+      parts.push(L.polyline(ll, Object.assign({ color: col, weight: 24, opacity: 0 }, opt)).on('click', e => { L.DomEvent.stopPropagation(e); pickRouteAt(e.latlng, r, sg); }));
     });
     const mid = r.points[Math.floor(r.points.length / 2)];
     parts.push(L.marker([mid.lat, mid.lon], { opacity: 0, interactive: false, pane: 'aip' }).bindTooltip(esc(r.id), { permanent: true, direction: 'center', className: 'rlabel' }));
@@ -850,7 +916,7 @@ function focusAip(key) {
     if (!map.hasLayer(aipGroups.ROUTE)) { aipGroups.ROUTE.addTo(map); state.aipOn.ROUTE = true; store.set('nn_aipOn', state.aipOn); }
     $('map').scrollIntoView({ behavior: 'smooth', block: 'start' });
     map.fitBounds(L.latLngBounds([[a.lat, a.lon], [b.lat, b.lon]]), { padding: [30, 30], maxZoom: 10, animate: false });
-    showRouteSheet(r, sg);
+    showRouteSheet(r, sg, true);
     return;
   }
   const type = key.split('|')[0];
