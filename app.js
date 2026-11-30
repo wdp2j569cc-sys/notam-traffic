@@ -1,6 +1,6 @@
 /* app.js — 내 주변 NOTAM 본체 (lock.js가 잠금 해제 후 불러옴) */
 'use strict';
-const APP_VER = 'v25';
+const APP_VER = 'v26';
 const VAPID_PUBLIC = 'BAD9VkAR9bCqI_1ssG26vBTq5G4qvh5gfQvUN70rpbKELZG3bid5gG3CsBB01m0A-EpKFjr7HxEpdfzb57w-xno';
 const AIM_URL = 'https://aim.koca.go.kr';
 const AIP_TYPES = {
@@ -1160,6 +1160,16 @@ $('refSave').onclick = () => {
   store.set('nn_saved2', state.saved); renderSaved();
   if (state.mode === 'ref') { state.ref = item; store.set('nn_ref', item); render(); }
   $('refMsg').textContent = `'${name}' 저장됨`; $('refName').value = '';
+};
+// 주변 항공기: 기준(또는 지도 중심)을 중심으로 globe.adsb.lol을 새 창으로 엶 (거르지 않은 공개 ADS-B 지도)
+$('acLinkBtn').onclick = () => {
+  const r = refShape();
+  let lat, lon;
+  if (r) { const n = r.pts.length; lat = r.pts.reduce((a, p) => a + p.lat, 0) / n; lon = r.pts.reduce((a, p) => a + p.lon, 0) / n; }
+  else if (map) { const c = map.getCenter(); lat = c.lat; lon = c.lng; }
+  else { lat = 36.5; lon = 127.8; }
+  const zoom = state.radius >= 100 ? 7 : state.radius >= 50 ? 8 : state.radius >= 25 ? 9 : state.radius >= 10 ? 10 : 11;
+  window.open(`https://globe.adsb.lol/?lat=${lat.toFixed(4)}&lon=${lon.toFixed(4)}&zoom=${zoom}`, '_blank', 'noopener');
 };
 $('mapBtn').onclick = () => { state.showMap = !state.showMap; store.set('nn_map', state.showMap); applyMapVisibility(); drawMap.fitted = null; render(); };
 $('radius').onchange = e => { state.radius = +e.target.value; store.set('nn_radius', state.radius); drawMap.fitted = null; render(); };
