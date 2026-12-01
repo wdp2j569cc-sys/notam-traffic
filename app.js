@@ -1,6 +1,6 @@
 /* app.js — 내 주변 NOTAM 본체 (lock.js가 잠금 해제 후 불러옴) */
 'use strict';
-const APP_VER = 'v26';
+const APP_VER = 'v27';
 const VAPID_PUBLIC = 'BAD9VkAR9bCqI_1ssG26vBTq5G4qvh5gfQvUN70rpbKELZG3bid5gG3CsBB01m0A-EpKFjr7HxEpdfzb57w-xno';
 const AIM_URL = 'https://aim.koca.go.kr';
 const AIP_TYPES = {

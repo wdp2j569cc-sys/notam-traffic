@@ -1,7 +1,7 @@
 // GitHub Actions에서 주기적으로 실행: FAA NOTAM Search(키 불필요)에서 NOTAM 원문을 받아 notams.json으로 저장.
 // 사용: node scripts/fetch-notams.mjs [locations.txt] [out.json]
 import { readFileSync, writeFileSync, existsSync } from 'node:fs';
-// @@CORE-START — 여기부터 @@CORE-END까지는 Cloudflare Worker(cloudflare/relay-worker.js)에도 그대로 들어감 (Node 전용 기능 쓰지 말 것)
+// @@CORE-START — 수집 핵심 (Node 전용 기능 없이 작성: 다른 실행 환경으로 옮기기 쉽게)
 
 const SEARCH_URL = 'https://notams.aim.faa.gov/notamSearch/search';
 const BATCH = 10;        // 한 번에 묻는 위치지시자 수

@@ -141,3 +141,12 @@ test('항로 구간: 고도·MEA·방향별 순항고도·측방한계·비고 �
   assert.deepEqual(r.remarks['1'], ['AAA - BBB', 'Daegu ACC', 'FREQ : 128.70 MHz']);
   assert.equal(r.points[0].type, 'compulsory');
 });
+
+test('알림 기록(notified.json) 암호화: 왕복·평문 호환·다른 키 거부', () => {
+  const st = { v: 1, targets: { abc: { keys: ['A1234/26|RKSI'] } } };
+  const sealed = P.sealState(st, 'secret-1');
+  assert.ok(!sealed.includes('RKSI'));
+  assert.deepEqual(P.openState(sealed, 'secret-1'), st);
+  assert.deepEqual(P.openState(JSON.stringify(st), 'whatever'), st);
+  assert.throws(() => P.openState(sealed, 'secret-2'));
+});

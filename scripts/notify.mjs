@@ -7,7 +7,7 @@
 // 사용: node scripts/notify.mjs [--test] prev.json cur.json [notified.json]
 // 환경변수: PUSH_TARGETS (앱 '🔔 새 NOTAM 알림'에서 만든 등록 정보 1개 또는 배열), VAPID_PRIVATE_KEY
 import { readFileSync, writeFileSync, existsSync } from 'node:fs';
-import { createHash } from 'node:crypto';
+import { createHash, createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 const N = require('../notam.js');
@@ -16,6 +16,22 @@ const C = require('../nearby-core.js');
 
 export const VAPID_PUBLIC = 'BAD9VkAR9bCqI_1ssG26vBTq5G4qvh5gfQvUN70rpbKELZG3bid5gG3CsBB01m0A-EpKFjr7HxEpdfzb57w-xno';
 const DAY = 864e5, HORIZON = 7 * DAY;
+
+// notified.json은 공개 브랜치(notam-data)에 저장되므로 암호화 — 알린 NOTAM 목록으로 저장한 기준 위치를 짐작할 수 없게.
+// 키: VAPID 개인키(GitHub Secret)에서 유도. 예전 평문 파일도 읽음(다음 저장부터 암호화).
+const stateKey = secret => createHash('sha256').update('notam-traffic/notified/v1\0' + secret).digest();
+export function sealState(obj, secret) {
+  const iv = randomBytes(12), c = createCipheriv('aes-256-gcm', stateKey(secret), iv);
+  const ct = Buffer.concat([c.update(JSON.stringify(obj), 'utf8'), c.final()]);
+  return JSON.stringify({ enc: 'aes-256-gcm', iv: iv.toString('base64'), tag: c.getAuthTag().toString('base64'), ct: ct.toString('base64') });
+}
+export function openState(text, secret) {
+  const j = JSON.parse(text);
+  if (!j.enc) return j; // 예전 평문
+  const d = createDecipheriv('aes-256-gcm', stateKey(secret), Buffer.from(j.iv, 'base64'));
+  d.setAuthTag(Buffer.from(j.tag, 'base64'));
+  return JSON.parse(Buffer.concat([d.update(Buffer.from(j.ct, 'base64')), d.final()]).toString('utf8'));
+}
 
 const pad = n => String(n).padStart(2, '0');
 const kst = ms => { const d = new Date(ms + 9 * 3600e3); return `${pad(d.getUTCMonth() + 1)}/${pad(d.getUTCDate())} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`; };
@@ -82,7 +98,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
 
   // 상태: notified.json이 없으면 직전 수집본으로 초기화 (기존 동작과 같게)
   let state = { v: 1, targets: {} };
-  if (stateFile && existsSync(stateFile)) { try { state = JSON.parse(readFileSync(stateFile, 'utf8')); } catch (e) { /* 새로 시작 */ } }
+  if (stateFile && existsSync(stateFile)) { try { state = openState(readFileSync(stateFile, 'utf8'), priv); } catch (e) { console.log('알림 기록을 읽지 못해 새로 시작:', e.message); } }
   let prevKeys = null;
   if (prevFile && existsSync(prevFile)) { try { prevKeys = (JSON.parse(readFileSync(prevFile, 'utf8')).notams || []).map(r => C.keyOf(N.parseNotam(r))); } catch (e) { /* 없음 */ } }
 
@@ -120,7 +136,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   const ids = new Set(targets.map(targetId));
   for (const id of Object.keys(state.targets)) if (!ids.has(id)) delete state.targets[id];
   state.updated = new Date().toISOString();
-  if (stateFile) writeFileSync(stateFile, JSON.stringify(state));
+  if (stateFile) writeFileSync(stateFile, sealState(state, priv));
   curJ.push = { checked: state.updated, targets: status };
   writeFileSync(curFile, JSON.stringify(curJ));
   console.log(`알림 ${sent}건 전송`);

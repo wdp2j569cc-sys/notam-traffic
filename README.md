@@ -15,7 +15,7 @@
 
 **비행시험 수행**
 - 🆕 기준 갱신: 기준 시점 이후 새로 나오거나 바뀐 NOTAM에 NEW/변경, 사라진(취소·대체·만료) NOTAM은 따로 표시
-- 데이터 신선도 경고(35분·90분 초과), AIM Korea 최종 확인 안내
+- 데이터 신선도 경고(90분·3시간 초과), AIM Korea 최종 확인 안내
 - 모든 시각 KST와 UTC(Z) 함께 표기
 - NOTAM별 ☐ 확인 체크, 미확인만 보기
 - ✈︎ 수행 모드(지금 운용 중·3시간 내 시작만, 큰 글씨), 🌙 야간 모드
@@ -36,7 +36,7 @@
 - 해안선·분계선·호(arc)로 정의된 경계는 직선 근사(점선 표시). CTR·ATZ 등 AD 2 공역은 미포함
 
 ## 동작 방식
-1. `.github/workflows/notam-fetch.yml` 이 15분마다 FAA NOTAM Search(키 불필요)에서
+1. `.github/workflows/notam-fetch.yml` 이 1시간마다(매시 23분, 1회 1~3분) FAA NOTAM Search(키 불필요)에서
    `notam-locations.txt` 의 위치지시자(RKRR + 국내 비행장) NOTAM 원문을 받아 `notam-data` 브랜치 `notams.json` 으로 저장
 2. 앱(`index.html` + `nearby-core.js` 판정 로직)이 그 파일을 받아 조건대로 거름. 마지막 데이터는 기기에 저장되어 오프라인에서도 보임
 
@@ -51,8 +51,6 @@
 3. 같은 곳에 `PUSH_TARGETS` 로 등록 (기기 여러 대면 `[정보1, 정보2]`)
    등록 정보에는 기준 좌표가 들어 있으므로 저장소 파일이 아닌 Secret 으로만 보관하세요.
 
-기존 지도·항적 화면은 `full.html` 에 있습니다.
-
 판정·수집·알림 테스트: `node --test tests/*.test.mjs`
 
 ## 실시간 항공기 (📡)
@@ -61,7 +59,9 @@
 - 소스: adsb.lol → airplanes.live → adsb.fi → OpenSky → 공개 CORS 중계(allorigins). 브라우저에서 막힌 소스는 건너뜀
 - '지금' 계열 조회일 때만 표시(미래 기간에는 표시 안 함). ADS-B 송출기만 보이며 관제 정보를 대체하지 않음
 
-### 불안정할 때: 중계 서버(Cloudflare Worker, 무료)로 전환
+- 아이폰 Safari는 공개 소스를 막으므로 중계 서버가 필요. 설정 없이 보려면 지도 아래 **✈︎ 주변 항공기 보기**(globe.adsb.lol을 기준 위치로 엶)
+
+### 중계 서버(Cloudflare Worker, 무료) 만들기
 1. https://dash.cloudflare.com 가입 → Workers & Pages → Create → "Hello World" Worker 만들기
 2. 편집기에 `worker/traffic-worker.js` 내용을 붙여넣고 Deploy (허용 출처는 코드에 `https://wdp2j569cc-sys.github.io`로 들어 있음. 바꾸려면 Variables 에 `ALLOWED_ORIGIN`)
 3. (선택) OpenSky 계정의 API client를 `OPENSKY_CLIENT_ID`·`OPENSKY_CLIENT_SECRET` Secret으로 추가
@@ -69,81 +69,25 @@
 
 ## 신뢰성 장치 (요약)
 - **수집**: 요청 30초·회차 8분 제한, 페이지 끝까지 받았는지 확인, 위치별로 직전 대비 급감(0건·절반 미만)이면 실패로 보고 직전 수집본 유지 → 앱에 위치·마지막 정상 수집 시각 경고
-- **연쇄 실행**: 반복 단계 345분 제한(넘으면 실패로 끝나도 다음 실행 시작), 다음 실행 시작 5회 재시도, 3시간마다 예비 실행
+- **실행 방식**: 1시간 예약 실행으로 한 번만 수집 (스스로 다음 실행을 시작하거나 몇 시간씩 반복하지 않음 — 과거 상시 반복으로 계정이 제한된 적 있음, 다시 넣지 말 것)
 - **eAIP**: 발효된 패키지만(AIRAC 폴더는 다음 날부터), 75일 넘은 판 거부, 필수 장(ENR 2.1·3.1·3.3·5.1·5.2) 누락·유형별 최소 개수 미달·직전 대비 25% 초과 감소 시 게시 안 함 → 앱에 기준일·갱신 지연 경고
 - **판정**: 회랑(EITHER SIDE OF LINE, 점 개수 무관)은 선 거리 − 반폭, 호(ARC)·점만 있는 형상은 Q원과 비교, 좌표 없으면 비행장 위치, '지금' 조회 시 3시간 안에 시작하는 NOTAM 별도 표시
-- **알림**: 기기별 처리 기록(notified.json)으로 실패 위치·7일 뒤 시작 NOTAM은 보류 후 발송, 구독 만료는 앱에 표시
+- **알림**: 기기별 처리 기록(notified.json, 공개 브랜치라 VAPID 개인키로 유도한 키로 AES-256-GCM 암호화)으로 실패 위치·7일 뒤 시작 NOTAM은 보류 후 발송, 구독 만료는 앱에 표시
 - **앱**: 빈·오래된 데이터 파일은 받지 않음, 화면 파일 불일치·본체 로드 실패 시 안내
 - GitHub는 60일간 저장소 활동이 없으면 예약 실행을 끌 수 있음 — Actions 탭에서 다시 켜기
 
----
 
-# NOTAM · 항적 확인 웹앱 (iPhone)
-
-지정한 지역(공항 ICAO 코드 또는 위경도 + 반경 NM)과 시간창(KST)에 대해
-
-- **NOTAM**: 시간창과 유효기간이 겹치고, 지역 반경 안에 걸치는 것만 추려서 목록·지도에 표시
-  (E항목 좌표로 다각형·원 구역을 그리고, 기준점 포함 여부와 거리, D항목 일일 시간대 겹침까지 판정)
-- **항공기**: 반경 안의 ADS-B 항공기를 실시간 표시(10초 갱신), 앱을 켜둔 동안 항적 선을 누적, 근접 경보(거리·고도)
-
-> ⚠︎ 참고용 도구입니다. 비행 전 공식 브리핑(AIM Korea, 관할 관제기관)으로 반드시 확인하세요.
-> ADS-B 미장착/미송출 항공기(군용기, 다수 소형기·무인기)는 보이지 않습니다.
-> 항공기는 **현재 시각 기준**이며, 미래 시각의 항적은 원리상 알 수 없습니다.
-
-## 구성
-
-| 파일 | 역할 |
+## 저장소 구성
+| 경로 | 내용 |
 |---|---|
-| `index.html`, `notam.js`, `sw.js`, `manifest.webmanifest`, `icon*` | GitHub Pages에 올리는 앱 |
-| `worker/worker.js`, `worker/wrangler.toml` | Cloudflare Worker 중계 서버 (API 키 보관 + CORS 해결) |
+| `index.html`, `app.js`, `lock.js`, `notam.js`, `nearby-core.js`, `traffic.js`, `sw.js`, `manifest.webmanifest`, `icon*`, `vendor/leaflet` | 앱 (GitHub Pages) |
+| `scripts/fetch-notams.mjs`, `collect-loop.sh`, `notify.mjs` | NOTAM 수집·푸시 알림 (Actions) |
+| `scripts/fetch-aip-raw.mjs`, `parse-aip.mjs` | eAIP 항로·공역 (Actions, 매주) |
+| `worker/traffic-worker.js` | (선택) 실시간 항공기 중계 서버 |
+| `tests/` | 판정·수집·알림·항공기 시험 |
+| 브랜치 `notam-data` / `aip-data` | 자동 수집 결과 (앱이 읽음) |
 
-중계 서버가 필요한 이유: FAA NOTAM API는 비밀키가 필요해 웹페이지에 넣을 수 없고, 대부분의 ADS-B API는 브라우저 직접 호출(CORS)을 막습니다.
-
-## 1. 앱 배포 (GitHub Pages)
-
-1. 새 저장소(예: `notam-traffic`)를 만들고 `worker/` 폴더를 뺀 파일을 루트에 올림
-2. Settings → Pages → Branch `main` / root → Save
-3. iPhone Safari에서 `https://<계정>.github.io/notam-traffic/` 열기 → 공유 → **홈 화면에 추가**
-
-## 2. 중계 서버 배포 (Cloudflare Workers, 무료)
-
-```bash
-npm i -g wrangler
-cd worker
-wrangler login
-wrangler deploy                      # → https://notam-relay.<계정>.workers.dev
-wrangler secret put FAA_CLIENT_ID    # NOTAM 자동 조회를 쓰려면
-wrangler secret put FAA_CLIENT_SECRET
-# (선택) OpenSky 백업 소스용
-wrangler secret put OPENSKY_CLIENT_ID
-wrangler secret put OPENSKY_CLIENT_SECRET
-```
-
-`wrangler.toml`의 `ALLOWED_ORIGIN`을 본인 GitHub Pages 주소로 맞추세요.
-앱의 ⚙︎ 설정에 Worker URL을 입력하면 끝.
-
-### FAA NMS API 키 받기
-FAA는 2026년 4월부터 NOTAM 배포를 NMS(NOTAM Management Service)로 전환했습니다.
-`NOTAMS@faa.gov`로 NMS-API 접근을 요청하면 client ID/secret을 받습니다.
-FAA가 국제 NOTAM(RKRR FIR, RK** 비행장)을 함께 배포하지만, 누락이 있을 수 있습니다.
-
-키가 없어도: **NOTAM 붙여넣기** 버튼에 AIM Korea 등에서 복사한 원문을 붙이면
-같은 필터·지도 표시가 됩니다(오프라인에서도 동작). 항적은 키 없이 동작합니다.
-
-## 동작 확인
-
-브라우저에서 `https://notam-relay.<계정>.workers.dev/traffic?lat=37.46&lon=126.44&r=20` 를 열어
-`aircraft` 배열이 나오면 항적 중계가 정상입니다. `/notam?lat=..&lon=..&r=..&loc=RKRR,RKSI` 의
-`errors`에 NMS 오류 메시지가 보이면 키/권한을 확인하세요.
-
-## 데이터 소스 순서
-
-- 항적: airplanes.live → adsb.fi → adsb.lol → OpenSky (앞 소스가 실패하면 다음으로)
-- NOTAM: FAA NMS (지역 비행장 코드 + RKRR + 위경도·반경 질의 병합, 엣지 캐시 5분), 붙여넣은 원문
-- 마지막 NOTAM 조회 결과는 기기에 저장되어, 통신이 끊기면 그 결과를 보여줍니다.
-
-## 알려진 한계
-
-- 내장 비행장 좌표는 근사값입니다. 시험장 정확 좌표는 '좌표' 모드로 입력하세요.
-- NMS GeoJSON의 세부 필드 구조는 공개 문서가 부족해, 응답 안에서 ICAO 원문(Q)…E))을 찾아 쓰는 방식으로 구현했습니다. 키 발급 후 첫 조회에서 `errors`나 빈 결과가 나오면 응답 예시를 알려주세요. 맞춰 수정하겠습니다.
-- D항목은 단순 일일 시간대(`0000-0900`, `DAILY 2300-0600`)만 자동 판정하고, 요일·날짜가 섞인 형식은 경고만 표시합니다.
+## 보안 메모
+- 저장소는 GitHub Pages 무료 사용을 위해 **공개**. 코드·NOTAM·AIP는 공개 정보이고 비밀값은 저장소에 없음
+- 비밀값은 GitHub Secrets에만: `VAPID_PRIVATE_KEY`, `PUSH_TARGETS`(기기 구독 정보와 기준 좌표 포함)
+- 앱의 기준·시험장·위치는 기기 안에서만 암호화 보관, 서버로 보내지 않음
