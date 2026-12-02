@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="ko"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>중계 서버 코드 복사</title>
+<style>
+body { margin:0; padding:20px 16px 40px; background:#0f1419; color:#e6edf3; font:16px/1.5 -apple-system, system-ui, sans-serif; }
+h1 { font-size:20px; margin:0 0 6px; } p { color:#8b98a5; font-size:14px; margin:6px 0 14px; }
+button { width:100%; min-height:64px; border-radius:14px; border:0; background:#1e88ff; color:#fff; font-size:20px; font-weight:700; }
+button:disabled { background:#2a333d; color:#8b98a5; }
+#msg { margin:12px 0; font-size:15px; min-height:24px; } .ok { color:#5fd38d; } .bad { color:#ff6b6b; }
+ol { padding-left:20px; font-size:15px; } li { margin:6px 0; }
+textarea { width:100%; height:160px; margin-top:10px; background:#1a2129; color:#8b98a5; border:1px solid #2a333d; border-radius:8px; font:11px/1.3 ui-monospace, monospace; }
+</style></head><body>
+<h1>📋 중계 서버 코드 복사</h1>
+<p>Cloudflare notam-relay Worker에 붙여넣을 코드(<code>worker/traffic-worker.js</code>)입니다.</p>
+<button id="copy" disabled>불러오는 중…</button>
+<div id="msg"></div>
+<ol>
+  <li>위 버튼을 눌러 복사</li>
+  <li>Cloudflare → notam-relay → <b>Edit code</b></li>
+  <li>편집기 안을 길게 눌러 <b>전체 선택</b> → 지우기</li>
+  <li>길게 눌러 <b>붙여넣기</b> → 오른쪽 위 <b>Deploy</b></li>
+</ol>
+<details><summary style="color:#58a6ff">코드 보기 (버튼이 안 될 때: 칸을 눌러 전체 선택 → 복사)</summary><textarea id="code" readonly></textarea></details>
+<script>
+const b = document.getElementById('copy'), m = document.getElementById('msg'), ta = document.getElementById('code');
+let code = '';
+fetch('worker/traffic-worker.js?t=' + Date.now(), { cache: 'no-store' }).then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.text(); })
+  .then(t => { code = t; ta.value = t; b.disabled = false; b.textContent = '📋 코드 전체 복사 (' + t.split('\n').length + '줄)'; })
+  .catch(e => { b.textContent = '불러오기 실패'; m.innerHTML = '<span class="bad">코드를 받지 못했습니다: ' + e.message + '</span>'; });
+b.onclick = async () => {
+  try { await navigator.clipboard.writeText(code); }
+  catch (e) { ta.closest('details').open = true; ta.focus(); ta.select(); ta.setSelectionRange(0, code.length); document.execCommand('copy'); }
+  m.innerHTML = '<span class="ok">✅ 복사했습니다. Cloudflare 편집기에 붙여넣으세요.</span>';
+  b.textContent = '✅ 복사됨 — 다시 복사';
+};
+ta.onfocus = () => ta.select();
+</script>
+</body></html>

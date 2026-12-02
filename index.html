@@ -228,7 +228,7 @@ body.op .plan-only { display:none !important; }
       <details id="relayHelp"><summary>중계 서버 만들기 (Cloudflare 무료, 약 5분)</summary>
         <div class="info">
           ① dash.cloudflare.com 가입 → Workers &amp; Pages → Create → Hello World Worker(이름 예: notam-relay) → Deploy<br>
-          ② Edit code → 기존 코드를 지우고 저장소의 <b>worker/traffic-worker.js</b> 내용을 붙여넣기 → Deploy<br>
+          ② Edit code → 기존 코드를 지우고 <a href="worker-copy.html" target="_blank" style="color:var(--acc)"><b>📋 코드 복사 페이지</b></a>에서 복사한 코드를 붙여넣기 → Deploy<br>
           ③ 나온 주소(<code>https://notam-relay.○○.workers.dev</code>)를 위 칸에 넣기 → 📡<br>
           항공기 정보만 중계합니다(NOTAM은 GitHub 수집본). 주소 끝에 <code>/traffic?lat=37.5&amp;lon=127&amp;r=20</code> 를 붙여 열면 동작을 확인할 수 있습니다.
         </div>
