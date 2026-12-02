@@ -7,7 +7,14 @@
  * GET /traffic?lat=36.5&lon=127.2&r=25
  *   → 200 { aircraft:[{hex, flight, reg, type, lat, lon, alt, ground, gs, track, vr, squawk, src}], source, errors, time }
  *   → 502 { error, errors }   모든 소스가 실패하면 (빈 목록을 '항공기 없음'으로 오해하지 않도록 오류로 돌려줌)
- * GET /  → 상태 확인
+ * GET /  (또는 /status) → 상태 확인 + NOTAM 수집 예약 상태
+ *
+ * NOTAM 수집 정시 실행(선택): Cloudflare 예약 실행(Cron, 예: 0 * * * *)이 올 때마다
+ *   GitHub Actions의 'NOTAM 자동 수집'(notam-fetch.yml)을 1회 실행 요청만 함 (재시도·반복 없음).
+ *   GitHub 무료 예약 실행이 몇 시간씩 밀리는 문제를 피하기 위함.
+ *   필요: Secret GH_TOKEN — GitHub fine-grained 토큰(이 저장소만, Actions: Read and write)
+ *   선택: GH_REPO(기본 wdp2j569cc-sys/notam-traffic), GH_WORKFLOW(기본 notam-fetch.yml), GH_REF(기본 main)
+ *   KV를 NOTAM_KV 이름으로 연결해 두면 마지막 요청 결과를 /status 에서 볼 수 있음 (없어도 동작)
  *
  * 설정(선택) — Workers › Settings › Variables:
  *   ALLOWED_ORIGIN : 허용할 앱 주소. 기본값 https://wdp2j569cc-sys.github.io (쉼표로 여러 개)
@@ -17,8 +24,13 @@ const DEFAULT_ORIGIN = 'https://wdp2j569cc-sys.github.io';
 const TIMEOUT_MS = 8000;
 const CACHE_SEC = 5;
 let osToken = null, osExp = 0;
+let lastDispatch = null; // KV가 없을 때 같은 인스턴스 안에서만 유지
 
 export default {
+  async scheduled(event, env = {}, ctx = {}) {
+    const p = dispatchWorkflow(env).then(r => saveDispatch(env, r));
+    if (ctx.waitUntil) ctx.waitUntil(p); else await p;
+  },
   async fetch(req, env = {}, ctx = {}) {
     const allowed = String(env.ALLOWED_ORIGIN || DEFAULT_ORIGIN).split(',').map(s => s.trim()).filter(Boolean);
     const origin = req.headers.get('Origin');
@@ -32,7 +44,9 @@ export default {
     if (req.method === 'OPTIONS') return new Response(null, { status: okOrigin ? 204 : 403, headers: cors });
     if (req.method !== 'GET') return json({ error: 'GET만 허용' }, 405, cors);
     const url = new URL(req.url);
-    if (url.pathname === '/') return json({ ok: true, service: 'notam-traffic relay', endpoints: ['/traffic'], allowedOrigins: allowed }, 200, cors);
+    if (url.pathname === '/' || url.pathname === '/status') {
+      return json({ ok: true, service: 'notam-traffic relay', endpoints: ['/traffic', '/status'], allowedOrigins: allowed, collect: await collectStatus(env) }, 200, cors);
+    }
     if (url.pathname !== '/traffic') return json({ error: 'not found' }, 404, cors);
     // 다른 사이트가 이 중계 서버를 쓰지 못하게 (주소창에서 직접 열어 보는 시험은 허용)
     if (origin && !okOrigin) return json({ error: '허용되지 않은 출처: ' + origin }, 403, cors);
@@ -128,4 +142,45 @@ async function getTraffic(q, env) {
     catch (e) { errors.push(`${name}: ${e.message}`); }
   }
   return { ok: false, errors };
+}
+
+// ───────── NOTAM 수집 정시 실행 요청 (GitHub workflow_dispatch) ─────────
+const ghRepo = env => env.GH_REPO || 'wdp2j569cc-sys/notam-traffic';
+const ghWorkflow = env => env.GH_WORKFLOW || 'notam-fetch.yml';
+const ghHeaders = env => ({ 'Authorization': `Bearer ${env.GH_TOKEN}`, 'Accept': 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28', 'User-Agent': 'notam-traffic-relay/2.1' });
+
+/** 수집 1회 실행 요청. 실패해도 다시 시도하지 않음(다음 예약 시각에 다시 요청) */
+export async function dispatchWorkflow(env, fetchImpl = fetch) {
+  const at = new Date().toISOString();
+  if (!env.GH_TOKEN) return { at, ok: false, error: 'GH_TOKEN 없음 — Worker Settings → Variables and Secrets에 Secret으로 추가' };
+  try {
+    const r = await fetchImpl(`https://api.github.com/repos/${ghRepo(env)}/actions/workflows/${ghWorkflow(env)}/dispatches`, {
+      method: 'POST', headers: Object.assign({ 'Content-Type': 'application/json' }, ghHeaders(env)), body: JSON.stringify({ ref: env.GH_REF || 'main' })
+    });
+    if (r.status === 204 || r.status === 200) return { at, ok: true };
+    const t = (await r.text().catch(() => '')).slice(0, 160);
+    const hint = r.status === 401 ? ' (토큰이 틀렸거나 만료됨)' : r.status === 403 || r.status === 404 ? ' (토큰 권한: 이 저장소 + Actions Read and write 필요)' : '';
+    return { at, ok: false, error: `HTTP ${r.status}${hint} ${t}`.trim() };
+  } catch (e) {
+    return { at, ok: false, error: e.message || String(e) };
+  }
+}
+async function saveDispatch(env, r) {
+  lastDispatch = r;
+  if (env.NOTAM_KV) { try { await env.NOTAM_KV.put('lastDispatch', JSON.stringify(r)); } catch (e) { /* 무시 */ } }
+  return r;
+}
+/** /status 용: 마지막 실행 요청 결과 + GitHub의 최근 수집 실행 상태(토큰이 있을 때) */
+async function collectStatus(env, fetchImpl = fetch) {
+  let last = lastDispatch;
+  if (env.NOTAM_KV) { try { last = JSON.parse(await env.NOTAM_KV.get('lastDispatch')) || last; } catch (e) { /* 무시 */ } }
+  const out = { tokenSet: !!env.GH_TOKEN, lastDispatch: last };
+  if (env.GH_TOKEN) {
+    try {
+      const r = await fetchImpl(`https://api.github.com/repos/${ghRepo(env)}/actions/workflows/${ghWorkflow(env)}/runs?per_page=3`, { headers: ghHeaders(env) });
+      if (r.ok) out.recentRuns = ((await r.json()).workflow_runs || []).map(x => ({ at: x.created_at, event: x.event, status: x.status, result: x.conclusion }));
+      else out.recentRunsError = 'HTTP ' + r.status;
+    } catch (e) { out.recentRunsError = e.message; }
+  }
+  return out;
 }

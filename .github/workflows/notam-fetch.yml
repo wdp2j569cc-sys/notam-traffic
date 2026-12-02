@@ -1,13 +1,13 @@
 name: NOTAM 자동 수집
 
-# 1시간에 한 번 예약 실행해 한 번만 수집한다 (실행 1~3분).
-# 스스로 다음 실행을 시작하거나 몇 시간씩 반복하는 방식은 쓰지 않는다 (계정 제한 방지).
-# GitHub 예약 실행은 부하가 많으면 늦어질 수 있다 → 앱 위쪽 데이터 시각을 확인.
+# 한 번 실행에 한 번만 수집한다 (1~3분). 스스로 다음 실행을 시작하거나 반복하지 않는다 (계정 제한 방지).
+# 정시 실행: Cloudflare Worker(worker/traffic-worker.js)의 예약 실행이 매시 정각 이 워크플로를 1회 실행 요청.
+# 아래 schedule은 Worker가 멈췄을 때를 위한 예비 (GitHub 예약 실행은 몇 시간씩 밀릴 수 있음).
 # 멈추려면: Actions 탭 → NOTAM 자동 수집 → ⋯ → Disable workflow
 
 on:
   schedule:
-    - cron: '23 * * * *'
+    - cron: '23 */3 * * *'   # 예비 (3시간마다)
   workflow_dispatch:
     inputs:
       test_push:

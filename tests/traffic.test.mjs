@@ -87,3 +87,29 @@ test('중계 서버: 모두 실패하면 502, 다른 출처 403, 잘못된 값 4
     assert.equal((await call('/traffic?lat=1&lon=1', ORIGIN, 'OPTIONS')).status, 204);
   } finally { globalThis.fetch = real; }
 });
+test('중계 서버: 예약 실행이 GitHub 수집을 1회 요청, 토큰 없으면 요청 안 함, /status 표시', async () => {
+  const M = await import('../worker/traffic-worker.js');
+  const calls = [];
+  const f = async (url, init) => { calls.push({ url: String(url), init }); return { status: 204, ok: true, text: async () => '' }; };
+  const r = await M.dispatchWorkflow({ GH_TOKEN: 't0k' }, f);
+  assert.equal(r.ok, true); assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, 'https://api.github.com/repos/wdp2j569cc-sys/notam-traffic/actions/workflows/notam-fetch.yml/dispatches');
+  assert.equal(calls[0].init.method, 'POST'); assert.equal(JSON.parse(calls[0].init.body).ref, 'main');
+  assert.equal(calls[0].init.headers.Authorization, 'Bearer t0k'); assert.ok(calls[0].init.headers['User-Agent']);
+  const none = await M.dispatchWorkflow({}, f);
+  assert.equal(none.ok, false); assert.equal(calls.length, 1); assert.match(none.error, /GH_TOKEN/);
+  const bad = await M.dispatchWorkflow({ GH_TOKEN: 'x' }, async () => ({ status: 403, ok: false, text: async () => 'Resource not accessible' }));
+  assert.equal(bad.ok, false); assert.match(bad.error, /403.*권한/);
+  // scheduled → KV에 기록 → /status 에서 보임 (토큰 값은 노출 안 함)
+  const kv = new Map(), env = { GH_TOKEN: 'secret-token', NOTAM_KV: { get: async k => kv.get(k) ?? null, put: async (k, v) => { kv.set(k, v); } } };
+  const real = globalThis.fetch;
+  globalThis.fetch = async url => String(url).includes('/dispatches') ? { status: 204, ok: true, text: async () => '' }
+    : { ok: true, status: 200, json: async () => ({ workflow_runs: [{ created_at: '2026-12-02T00:00:05Z', event: 'workflow_dispatch', status: 'completed', conclusion: 'success' }] }) };
+  try {
+    await M.default.scheduled({}, env, {});
+    const res = await M.default.fetch(new Request('https://relay.test/status'), env, {});
+    const txt = await res.text(), j = JSON.parse(txt);
+    assert.equal(j.collect.tokenSet, true); assert.equal(j.collect.lastDispatch.ok, true);
+    assert.equal(j.collect.recentRuns[0].result, 'success'); assert.ok(!txt.includes('secret-token'));
+  } finally { globalThis.fetch = real; }
+});

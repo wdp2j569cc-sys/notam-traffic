@@ -36,7 +36,7 @@
 - 해안선·분계선·호(arc)로 정의된 경계는 직선 근사(점선 표시). CTR·ATZ 등 AD 2 공역은 미포함
 
 ## 동작 방식
-1. `.github/workflows/notam-fetch.yml` 이 1시간마다(매시 23분, 1회 1~3분) FAA NOTAM Search(키 불필요)에서
+1. `.github/workflows/notam-fetch.yml` 이 1시간마다(Cloudflare Worker 예약 실행이 매시 정각 1회 실행 요청, 예비로 GitHub 자체 예약 3시간마다; 1회 1~3분) FAA NOTAM Search(키 불필요)에서
    `notam-locations.txt` 의 위치지시자(RKRR + 국내 비행장) NOTAM 원문을 받아 `notam-data` 브랜치 `notams.json` 으로 저장
 2. 앱(`index.html` + `nearby-core.js` 판정 로직)이 그 파일을 받아 조건대로 거름. 마지막 데이터는 기기에 저장되어 오프라인에서도 보임
 
@@ -69,7 +69,7 @@
 
 ## 신뢰성 장치 (요약)
 - **수집**: 요청 30초·회차 8분 제한, 페이지 끝까지 받았는지 확인, 위치별로 직전 대비 급감(0건·절반 미만)이면 실패로 보고 직전 수집본 유지 → 앱에 위치·마지막 정상 수집 시각 경고
-- **실행 방식**: 1시간 예약 실행으로 한 번만 수집 (스스로 다음 실행을 시작하거나 몇 시간씩 반복하지 않음 — 과거 상시 반복으로 계정이 제한된 적 있음, 다시 넣지 말 것)
+- **실행 방식**: 매시 Cloudflare가 1회 실행 요청(GitHub 무료 예약은 7~15시간씩 밀림) + GitHub 예비 예약 3시간마다, 한 번에 한 번만 수집 (스스로 다음 실행을 시작하거나 몇 시간씩 반복하지 않음 — 과거 상시 반복으로 계정이 제한된 적 있음, 다시 넣지 말 것)
 - **eAIP**: 발효된 패키지만(AIRAC 폴더는 다음 날부터), 75일 넘은 판 거부, 필수 장(ENR 2.1·3.1·3.3·5.1·5.2) 누락·유형별 최소 개수 미달·직전 대비 25% 초과 감소 시 게시 안 함 → 앱에 기준일·갱신 지연 경고
 - **판정**: 회랑(EITHER SIDE OF LINE, 점 개수 무관)은 선 거리 − 반폭, 호(ARC)·점만 있는 형상은 Q원과 비교, 좌표 없으면 비행장 위치, '지금' 조회 시 3시간 안에 시작하는 NOTAM 별도 표시
 - **알림**: 기기별 처리 기록(notified.json, 공개 브랜치라 VAPID 개인키로 유도한 키로 AES-256-GCM 암호화)으로 실패 위치·7일 뒤 시작 NOTAM은 보류 후 발송, 구독 만료는 앱에 표시
@@ -83,11 +83,12 @@
 | `index.html`, `app.js`, `lock.js`, `notam.js`, `nearby-core.js`, `traffic.js`, `sw.js`, `manifest.webmanifest`, `icon*`, `vendor/leaflet` | 앱 (GitHub Pages) |
 | `scripts/fetch-notams.mjs`, `collect-loop.sh`, `notify.mjs` | NOTAM 수집·푸시 알림 (Actions) |
 | `scripts/fetch-aip-raw.mjs`, `parse-aip.mjs` | eAIP 항로·공역 (Actions, 매주) |
-| `worker/traffic-worker.js` | (선택) 실시간 항공기 중계 서버 |
+| `worker/traffic-worker.js` | Cloudflare Worker: 매시 NOTAM 수집 실행 요청(GH_TOKEN) + 실시간 항공기 중계 |
 | `tests/` | 판정·수집·알림·항공기 시험 |
 | 브랜치 `notam-data` / `aip-data` | 자동 수집 결과 (앱이 읽음) |
 
 ## 보안 메모
 - 저장소는 GitHub Pages 무료 사용을 위해 **공개**. 코드·NOTAM·AIP는 공개 정보이고 비밀값은 저장소에 없음
 - 비밀값은 GitHub Secrets에만: `VAPID_PRIVATE_KEY`, `PUSH_TARGETS`(기기 구독 정보와 기준 좌표 포함)
+- Cloudflare Worker Secret `GH_TOKEN`: 이 저장소만·Actions 권한만 가진 fine-grained 토큰 (만료 시 새로 발급해 교체)
 - 앱의 기준·시험장·위치는 기기 안에서만 암호화 보관, 서버로 보내지 않음
