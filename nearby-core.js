@@ -24,7 +24,11 @@
     const t = String(str || '').trim().toUpperCase();
     if (!t) return null;
     if (AIRPORTS[t]) return { lat: AIRPORTS[t][1], lon: AIRPORTS[t][2], name: `${t} ${AIRPORTS[t][0]}` };
-    let m = t.replace(/\s+/g, '').match(/^(\d{2})(\d{2})(\d{2}(?:\.\d+)?)?([NS])(\d{3})(\d{2})(\d{2}(?:\.\d+)?)?([EW])$/);
+    // 십진수 "37.5, 127.25" / "-33.9, 151.2"
+    let m = t.match(/^(-?\d{1,3}(?:\.\d+)?)\s*[,\s]\s*(-?\d{1,3}(?:\.\d+)?)$/);
+    if (m) return okLL(+m[1], +m[2]);
+    // NOTAM식 "372350.6N1270628.2E" — 공백은 N/S 와 경도 사이에만 허용 ("36 5 1N ..." 같은 도분초를 붙여 읽지 않게)
+    m = t.replace(/([NS])\s+(?=\d)/, '$1').match(/^(\d{2})(\d{2})(\d{2}(?:\.\d+)?)?([NS])(\d{3})(\d{2})(\d{2}(?:\.\d+)?)?([EW])$/);
     if (m) {
       const lat = +m[1] + +m[2] / 60 + (m[3] ? +m[3] / 3600 : 0), lon = +m[5] + +m[6] / 60 + (m[7] ? +m[7] / 3600 : 0);
       return okLL(m[4] === 'S' ? -lat : lat, m[8] === 'W' ? -lon : lon);
@@ -55,6 +59,29 @@
     const k = Math.cos(lat0 * Math.PI / 180) * 60;
     return p => [(p[1] - lon0) * k, (p[0] - lat0) * 60];
   }
+  /** 방위등거리 투영(중심에서의 거리·방위가 정확, 단위 NM). 판정은 NOTAM 쪽을 중심으로 투영해 '가까운 곳'의 오차를 없앰 */
+  function aeqd(lat0, lon0) {
+    const r = Math.PI / 180, RE = 3440.065, s0 = Math.sin(lat0 * r), c0 = Math.cos(lat0 * r);
+    return p => {
+      const la = p[0] * r, dl = (p[1] - lon0) * r, sl = Math.sin(la), cl = Math.cos(la), cd = Math.cos(dl);
+      const c = Math.acos(Math.max(-1, Math.min(1, s0 * sl + c0 * cl * cd)));
+      const k = c < 1e-9 ? RE : RE * c / Math.sin(c);
+      return [k * cl * Math.sin(dl), k * (c0 * sl - s0 * cl * cd)];
+    };
+  }
+  /** 긴 변을 stepNm 이하로 나눔 (투영 후 직선 근사 오차 방지). 위경도 선형 보간 */
+  function densify(pts, closed, stepNm) {
+    if (pts.length < 2) return pts;
+    const out = [], n = pts.length, m = closed ? n : n - 1;
+    for (let i = 0; i < m; i++) {
+      const a = pts[i], b = pts[(i + 1) % n];
+      const k = Math.min(200, Math.max(1, Math.ceil(N.distNm(a[0], a[1], b[0], b[1]) / stepNm)));
+      for (let j = 0; j < k; j++) out.push([a[0] + (b[0] - a[0]) * j / k, a[1] + (b[1] - a[1]) * j / k]);
+    }
+    if (!closed) out.push(pts[n - 1]);
+    return out;
+  }
+  const STEP = 5;
   const sub = (a, b) => [a[0] - b[0], a[1] - b[1]];
   const len = v => Math.hypot(v[0], v[1]);
   function ptSeg(p, a, b) {
@@ -107,38 +134,40 @@
    * NOTAM 형상과의 최소 거리(NM)와 근거. 반환 {distNm, basis:'inside'|'geometry'|'qcircle'|'wide'|null, center:[lat,lon]}
    */
   function relation(n, ref) {
-    const c0 = ref.pts.reduce((a, p) => [a[0] + p.lat / ref.pts.length, a[1] + p.lon / ref.pts.length], [0, 0]);
-    const P = projector(c0[0], c0[1]);
-    const R = { kind: ref.kind === 'area' ? 'poly' : ref.kind === 'route' ? 'line' : 'point', pts: ref.pts.map(p => P([p.lat, p.lon])) };
+    const rk = ref.kind === 'area' ? 'poly' : ref.kind === 'route' ? 'line' : 'point';
+    const refLL = densify(ref.pts.map(p => [p.lat, p.lon]), rk === 'poly', STEP);
+    // 투영 중심을 NOTAM 형상 쪽에 둠: 기준이 길거나 넓어도(경로 수백 NM) 가까운 곳의 거리가 정확
+    const at = (lat0, lon0) => { const P = aeqd(lat0, lon0); return { P, R: { kind: rk, pts: refLL.map(P) } }; };
+    const mid = pts => pts.reduce((a, p) => [a[0] + p[0] / pts.length, a[1] + p[1] / pts.length], [0, 0]);
+    const ptDist = (c, extra) => { const { P, R } = at(c[0], c[1]); return Math.max(0, distPtShape(P(c), R) - (extra || 0)); };
     let best = Infinity, center = null;
     const ptsOnly = n.geoms.length > 0 && n.geoms.every(g => g.kind === 'point');
     for (const g of n.geoms) {
       let d;
-      if (g.kind === 'polygon') d = distShapes(R, { kind: 'poly', pts: g.pts.map(P) });
-      else if (g.kind === 'line') d = Math.max(0, distShapes(R, { kind: 'line', pts: g.pts.map(P) }) - (g.halfWidthNm || 0)); // 회랑: 선 거리 − 반폭
-      else if (g.kind === 'circle') d = Math.max(0, distPtShape(P(g.center), R) - g.radiusNm);
-      else d = distPtShape(P(g.center), R);
+      if (g.kind === 'polygon' || g.kind === 'line') {
+        const c = mid(g.pts), { P, R } = at(c[0], c[1]);
+        const shp = { kind: g.kind === 'polygon' ? 'poly' : 'line', pts: densify(g.pts, g.kind === 'polygon', STEP).map(P) };
+        d = g.kind === 'polygon' ? distShapes(R, shp) : Math.max(0, distShapes(R, shp) - (g.halfWidthNm || 0)); // 회랑: 선 거리 − 반폭
+      } else if (g.kind === 'circle') d = ptDist(g.center, g.radiusNm);
+      else d = ptDist(g.center, 0);
       if (d < best) { best = d; center = g.center || g.pts[0]; }
     }
     // 본문 형상이 점뿐이거나(모양을 못 읽음) 호(ARC)가 섞인 다각형이면 Q원 거리와 비교해 더 가까운 쪽 사용 — 누락 방지
     const unsure = ptsOnly || n.geoms.some(g => g.arc);
     if (center && unsure && n.q && n.q.radiusNm && n.q.radiusNm < 999) {
-      const dq = Math.max(0, distPtShape(P([n.q.lat, n.q.lon]), R) - n.q.radiusNm);
+      const dq = ptDist([n.q.lat, n.q.lon], n.q.radiusNm);
       if (dq < best) return { distNm: dq, basis: n.q.radiusNm >= 50 ? 'wide' : 'qcircle', center: [n.q.lat, n.q.lon] };
     }
     if (center) return { distNm: best, basis: best === 0 ? 'inside' : 'geometry', center };
     if (n.q) {
       const qr = n.q.radiusNm == null ? 0 : n.q.radiusNm;
       if (qr >= 999) return { distNm: null, basis: 'wide', center: [n.q.lat, n.q.lon] };
-      const d = Math.max(0, distPtShape(P([n.q.lat, n.q.lon]), R) - qr);
+      const d = ptDist([n.q.lat, n.q.lon], qr);
       return { distNm: d, basis: qr >= 50 ? 'wide' : 'qcircle', center: [n.q.lat, n.q.lon] };
     }
     // 좌표가 전혀 없으면 A) 비행장 위치(반경 5NM 가정)로, 그것도 없으면 '위치 확인 필요'
     const ad = (n.locations || []).map(l => AIRPORTS[l]).find(Boolean);
-    if (ad) {
-      const d = Math.max(0, distPtShape(P([ad[1], ad[2]]), R) - 5);
-      return { distNm: d, basis: 'location', center: [ad[1], ad[2]] };
-    }
+    if (ad) return { distNm: ptDist([ad[1], ad[2]], 5), basis: 'location', center: [ad[1], ad[2]] };
     return { distNm: null, basis: 'unknown', center: null };
   }
 
@@ -430,7 +459,7 @@
   }
 
   const api = { aipConflicts, AIRPORTS, parsePoint, parsePointList, relation, parseSchedule, activeIntervals, parseAlt, altRange,
-    category, evaluate, nowState, keyOf, endOf, distShapes, projector };
+    category, evaluate, nowState, keyOf, endOf, distShapes, projector, aeqd, densify };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.NEAR = api;
 })(typeof self !== 'undefined' ? self : this);

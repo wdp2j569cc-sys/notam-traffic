@@ -47,6 +47,8 @@
   function extractCoords(text) {
     const pts = [];
     if (!text) return pts;
+    // FAA 원문은 약 70자마다 줄을 바꿔 좌표 중간이 잘림("35140\n0N1272400E") → 숫자 사이 줄바꿈은 이어 붙임
+    text = String(text).replace(/(\d)[ \t]*\n[ \t]*(?=\d)/g, '$1');
     let m;
     COORD_RE.lastIndex = 0;
     while ((m = COORD_RE.exec(text)) !== null) {
