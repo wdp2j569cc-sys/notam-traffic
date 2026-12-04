@@ -31,20 +31,55 @@
     const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(box.iv) }, key, unb64(box.ct));
     return dec.decode(pt);
   }
-  /** 암호로 문자열 암호화 → URL에 넣기 좋은 base64url 한 줄 (솔트16|IV12|암호문) — 공유 링크용(반복 200,000회) */
-  async function encryptString(text, pw) {
+  /**
+   * 암호 강도: 길이·문자 종류로 추정한 세기(bits). 10자 이상 + 45bits 이상이어야 사용 가능.
+   * 같은 글자 반복·연속 숫자/자판 배열·흔한 단어는 크게 깎음
+   */
+  const WEAK = /^(.)\1+$|0123|1234|2345|3456|4567|5678|6789|7890|9876|8765|7654|6543|5432|4321|qwer|wert|asdf|zxcv|pass|word|admin|love|abcd|1q2w|q1w2|notam/i;
+  function pwCheck(pw) {
+    pw = String(pw || '');
+    const L = [...pw].length;
+    let pool = 0;
+    if (/[a-z]/.test(pw)) pool += 26;
+    if (/[A-Z]/.test(pw)) pool += 26;
+    if (/\d/.test(pw)) pool += 10;
+    if (/[^a-zA-Z0-9\uac00-\ud7a3]/.test(pw)) pool += 33;
+    if (/[\uac00-\ud7a3]/.test(pw)) pool += 2350;
+    let bits = L * Math.log2(Math.max(pool, 1));
+    if (WEAK.test(pw)) bits *= 0.5;
+    if (new Set(pw).size <= L / 3) bits *= 0.6; // 같은 글자가 많음
+    const label = bits < 45 ? '약함' : bits < 60 ? '보통' : bits < 80 ? '강함' : '매우 강함';
+    const ok = L >= 10 && bits >= 45;
+    const msg = L < 10 ? `10자 이상으로 정해 주세요 (지금 ${L}자)` : bits < 45 ? '너무 단순합니다. 영문 대·소문자, 숫자, 기호를 섞어 주세요' : '';
+    return { ok, bits: Math.round(bits), label, msg, level: bits < 45 ? 0 : bits < 60 ? 1 : bits < 80 ? 2 : 3 };
+  }
+  /** 입력칸 아래 강도 표시 */
+  function meterHtml(id) { return `<div id="${id}" class="pwm"><i></i><span></span></div>`; }
+  function bindMeter(input, meter) {
+    const upd = () => {
+      const r = pwCheck(input.value), m = meter;
+      m.querySelector('i').style.width = input.value ? (25 + r.level * 25) + '%' : '0';
+      m.querySelector('i').style.background = ['#ff6b6b', '#f5c451', '#5fd38d', '#2ecc71'][r.level];
+      m.querySelector('span').textContent = input.value ? `강도: ${r.label}${r.msg ? ' — ' + r.msg : ''}` : '10자 이상, 영문·숫자·기호를 섞으면 강해집니다';
+    };
+    input.addEventListener('input', upd); upd();
+  }
+
+  /** 암호로 문자열 암호화 → URL에 넣기 좋은 base64url 한 줄 (솔트16|IV12|암호문) — 공유 링크용. v2: 600,000회 (v1 링크는 200,000회) */
+  const LINK_ITER = { 1: 200000, 2: 600000 };
+  async function encryptString(text, pw, ver = 2) {
     const salt = crypto.getRandomValues(new Uint8Array(16)), iv = crypto.getRandomValues(new Uint8Array(12));
-    const key = await deriveKey(pw, salt, 200000);
+    const key = await deriveKey(pw, salt, LINK_ITER[ver]);
     const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, enc.encode(text)));
     const all = new Uint8Array(28 + ct.length); all.set(salt); all.set(iv, 16); all.set(ct, 28);
     return b64(all).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
   }
-  async function decryptString(s, pw) {
+  async function decryptString(s, pw, ver = 2) {
     const all = unb64(s.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((s.length + 3) % 4));
-    const key = await deriveKey(pw, all.slice(0, 16), 200000);
+    const key = await deriveKey(pw, all.slice(0, 16), LINK_ITER[ver] || LINK_ITER[2]);
     return dec.decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: all.slice(16, 28) }, key, all.slice(28)));
   }
-  window.CRYPT = { encryptString, decryptString };
+  window.CRYPT = { encryptString, decryptString, pwCheck, meterHtml, bindMeter };
 
   // ───────── 금고 ─────────
   const readJSON = (k, d) => { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } };
@@ -127,6 +162,8 @@
   #lock button:disabled { opacity:.5; }
   #lock .link { background:none; color:#8b98a5; font-weight:400; font-size:14px; margin-top:18px; min-height:36px; }
   #lock .err { color:#ff6b6b; min-height:22px; font-size:14px; }
+  .pwm { margin:-4px 0 10px; } .pwm i { display:block; height:5px; border-radius:3px; width:0; transition:width .2s; }
+  .pwm span { display:block; font-size:12.5px; color:#8b98a5; margin-top:3px; }
   body.locked > header, body.locked > main, body.locked > #pickRow { display:none !important; }`;
   function screen(html) {
     let el = $('lock');
@@ -145,13 +182,16 @@
     const hadPlain = SENSITIVE.some(k => localStorage.getItem(k) != null);
     const el = screen(`<h2>🔒 앱 암호 설정</h2>
       <p>저장한 기준·시험장, 위치 기록, 확인 체크, 조회 조건을 이 암호로 암호화해 이 기기에만 보관합니다.${hadPlain ? ' 기존에 저장된 정보도 암호화로 옮깁니다.' : ''}<br><b style="color:#f5c451">암호를 잊으면 저장 정보를 복구할 수 없습니다.</b></p>
-      <form id="lf"><input type="password" id="p1" autocomplete="new-password" placeholder="새 암호 (6자 이상)">
+      <form id="lf"><input type="password" id="p1" autocomplete="new-password" placeholder="새 암호 (10자 이상)">
+      ${meterHtml('pm1')}
       <input type="password" id="p2" autocomplete="new-password" placeholder="암호 확인">
       <div class="err" id="le"></div><button id="lb">설정하고 시작</button></form>`);
+    bindMeter($('p1'), $('pm1'));
     el.querySelector('#lf').onsubmit = async e => {
       e.preventDefault();
       const a = $('p1').value, b = $('p2').value;
-      if (a.length < 6) { $('le').textContent = '6자 이상으로 정해 주세요.'; return; }
+      const ck = pwCheck(a);
+      if (!ck.ok) { $('le').textContent = ck.msg; return; }
       if (a !== b) { $('le').textContent = '두 암호가 다릅니다.'; return; }
       $('lb').disabled = true; $('lb').textContent = '암호화 중…';
       try { await createVault(a); start(); } catch (err) { $('le').textContent = '설정 실패: ' + err.message; $('lb').disabled = false; $('lb').textContent = '설정하고 시작'; }
@@ -173,9 +213,10 @@
       if (failState().until > Date.now()) return;
       $('lb').disabled = true; $('lb').textContent = '확인 중…'; $('le').textContent = '';
       try {
-        await unlockVault($('p1').value);
+        const pw = $('p1').value;
+        await unlockVault(pw);
         localStorage.removeItem(FAIL);
-        start();
+        if (!pwCheck(pw).ok) showUpgrade(pw); else start();
       } catch (err) {
         const f = failState(); f.n++;
         f.until = f.n >= 3 ? Date.now() + Math.min(300, 5 * 2 ** (f.n - 3)) * 1000 : 0; // 3회부터 5초, 10초, 20초 … 최대 5분
@@ -189,6 +230,28 @@
       if (!confirm('정말 초기화할까요? 되돌릴 수 없습니다.')) return;
       wipe(); showSetup();
     };
+  }
+
+  /** 예전 기준(6자)으로 만든 약한 암호 → 새 암호로 바꾸기 권유 (나중에 가능) */
+  function showUpgrade(oldPw) {
+    const el = screen(`<h2>🔐 암호를 강하게 바꿔 주세요</h2>
+      <p>지금 암호(${[...oldPw].length}자)는 기기 데이터를 빼낸 사람이 컴퓨터로 대입하면 짧은 시간에 풀릴 수 있습니다. <b style="color:#e6edf3">10자 이상, 영문·숫자·기호를 섞은 암호</b>를 권합니다.</p>
+      <form id="uf"><input type="password" id="n1" autocomplete="new-password" placeholder="새 암호 (10자 이상)">
+      ${meterHtml('um1')}
+      <input type="password" id="n2" autocomplete="new-password" placeholder="새 암호 확인">
+      <div class="err" id="ue"></div><button id="ub">새 암호로 바꾸기</button></form>
+      <button class="link" id="ulater">나중에 (다음에 열 때 다시 묻습니다)</button>`);
+    bindMeter($('n1'), $('um1'));
+    el.querySelector('#uf').onsubmit = async e => {
+      e.preventDefault();
+      const a = $('n1').value, b = $('n2').value, ck = pwCheck(a);
+      if (!ck.ok) { $('ue').textContent = ck.msg; return; }
+      if (a !== b) { $('ue').textContent = '두 암호가 다릅니다.'; return; }
+      $('ub').disabled = true; $('ub').textContent = '암호화 중…';
+      try { await changePassword(oldPw, a); start(); }
+      catch (err) { $('ue').textContent = '변경 실패: ' + err.message; $('ub').disabled = false; $('ub').textContent = '새 암호로 바꾸기'; }
+    };
+    el.querySelector('#ulater').onclick = () => start();
   }
 
   // ───────── 잠금 해제 후 ─────────

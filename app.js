@@ -1,6 +1,6 @@
 /* app.js — 내 주변 NOTAM 본체 (lock.js가 잠금 해제 후 불러옴) */
 'use strict';
-const APP_VER = 'v29';
+const APP_VER = 'v30';
 const VAPID_PUBLIC = 'BAD9VkAR9bCqI_1ssG26vBTq5G4qvh5gfQvUN70rpbKELZG3bid5gG3CsBB01m0A-EpKFjr7HxEpdfzb57w-xno';
 const AIM_URL = 'https://aim.koca.go.kr';
 const AIP_TYPES = {
@@ -542,14 +542,14 @@ function shareUrl() {
   return location.origin + location.pathname + '#' + q.toString();
 }
 async function applyEncryptedHash() {
-  const m = location.hash.match(/^#e=([\w-]+)$/);
+  const m = location.hash.match(/^#e(2?)=([\w-]+)$/); // #e2= 600,000회(새 링크), #e= 200,000회(예전 링크)
   if (!m || !window.CRYPT) return;
   history.replaceState(null, '', location.pathname + location.search);
   for (let i = 0; i < 3; i++) {
     const pw = prompt(i ? '암호가 맞지 않습니다. 다시 입력하세요' : '암호가 걸린 공유 링크입니다. 링크 암호를 입력하세요');
     if (!pw) return;
     try {
-      const q = await CRYPT.decryptString(m[1], pw);
+      const q = await CRYPT.decryptString(m[2], pw, m[1] ? 2 : 1);
       applyHash('#' + q); drawMap.fitted = null; syncControls(); updateModeUi(); render(); return;
     } catch (e) { /* 다시 시도 */ }
   }
@@ -557,7 +557,7 @@ async function applyEncryptedHash() {
 }
 function applyHash(hash) {
   hash = hash || location.hash;
-  if (!hash || hash.length < 3 || /^#e=/.test(hash)) return false;
+  if (!hash || hash.length < 3 || /^#e2?=/.test(hash)) return false;
   const q = new URLSearchParams(hash.slice(1));
   const pts = (q.get('p') || '').split(';').map(s => s.split(',').map(Number)).filter(a => a.length === 2 && a.every(isFinite) && Math.abs(a[0]) <= 90 && Math.abs(a[1]) <= 180).slice(0, 200).map(([lat, lon]) => ({ lat, lon }));
   const k = ['point', 'area', 'route'].includes(q.get('k')) ? q.get('k') : 'point';
@@ -1229,15 +1229,18 @@ function renderLockBox() {
   $('lockTxt').innerHTML = `<p>저장한 기준·시험장, 위치 기록, 확인 체크, 조회 조건, 붙여넣은 원문은 앱 암호로 암호화(AES-256-GCM)되어 이 기기에만 저장됩니다. NOTAM·항로 데이터와 화면 설정은 공개 정보라 암호화하지 않습니다.</p>
     <div class="row"><label>자동 잠금</label><select id="autoLock">${[[1, '1분'], [5, '5분'], [15, '15분'], [60, '1시간'], [0, '끄기']].map(([v, t]) => `<option value="${v}"${v === m ? ' selected' : ''}>백그라운드 ${t}${v ? ' 후' : ''}</option>`).join('')}</select></div>
     <div class="row"><input type="password" id="pwOld" class="grow" placeholder="현재 암호" autocomplete="current-password"></div>
-    <div class="row"><input type="password" id="pwNew" class="grow" placeholder="새 암호 (6자 이상)" autocomplete="new-password"></div>
+    <div class="row"><input type="password" id="pwNew" class="grow" placeholder="새 암호 (10자 이상)" autocomplete="new-password"></div>
+    ${window.CRYPT ? CRYPT.meterHtml('pwMeter') : ''}
     <div class="row"><input type="password" id="pwNew2" class="grow" placeholder="새 암호 확인" autocomplete="new-password"></div>
     <div class="row"><button id="pwChange" class="grow">암호 변경</button><button id="lockNow" class="grow">🔒 지금 잠그기</button></div>
     <div class="small" id="pwMsg"></div>`;
   $('autoLock').onchange = e => SECURE.setAutoMin(+e.target.value);
   $('lockNow').onclick = () => SECURE.lock();
+  if (window.CRYPT) CRYPT.bindMeter($('pwNew'), $('pwMeter'));
   $('pwChange').onclick = async () => {
     const o = $('pwOld').value, n = $('pwNew').value, n2 = $('pwNew2').value;
-    if (n.length < 6) { $('pwMsg').innerHTML = '<span class="warn">새 암호는 6자 이상</span>'; return; }
+    const ck = CRYPT.pwCheck(n);
+    if (!ck.ok) { $('pwMsg').innerHTML = `<span class="warn">${ck.msg}</span>`; return; }
     if (n !== n2) { $('pwMsg').innerHTML = '<span class="warn">새 암호가 서로 다릅니다</span>'; return; }
     $('pwChange').disabled = true; $('pwMsg').textContent = '바꾸는 중…';
     try { await SECURE.changePassword(o, n); $('pwMsg').textContent = '✅ 암호를 바꿨습니다.'; ['pwOld', 'pwNew', 'pwNew2'].forEach(id => $(id).value = ''); }
@@ -1249,11 +1252,12 @@ $('bellBtn').onclick = () => { const b = $('pushBox'); b.open = true; b.scrollIn
 $('shareBtn').onclick = async () => {
   let url = shareUrl();
   if (window.CRYPT && confirm('공유 링크에 암호를 걸까요?\n(링크에 기준 좌표가 들어 있습니다. 암호를 걸면 받는 사람이 암호를 넣어야 열립니다)')) {
-    const pw = prompt('링크 암호 (6자 이상, 받는 사람에게 따로 알려 주세요)');
+    const pw = prompt('링크 암호 (10자 이상, 영문·숫자·기호 섞기 권장. 받는 사람에게 따로 알려 주세요)');
     if (!pw) return;
-    if (pw.length < 6) { alert('6자 이상으로 정해 주세요.'); return; }
+    const ck = CRYPT.pwCheck(pw);
+    if (!ck.ok) { alert(ck.msg); return; }
     const q = url.split('#')[1];
-    url = url.split('#')[0] + '#e=' + await CRYPT.encryptString(q, pw);
+    url = url.split('#')[0] + '#e2=' + await CRYPT.encryptString(q, pw, 2);
   }
   try {
     if (navigator.share) await navigator.share({ title: 'NOTAM 조회 조건', url });
