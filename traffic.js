@@ -1,5 +1,6 @@
 /* traffic.js — 실시간 항공기(ADS-B) 받기·정리·근접 판정 (브라우저·Node 공용)
- * 소스 순서: (중계 서버가 설정돼 있으면) 중계 서버 → adsb.lol → airplanes.live → adsb.fi → OpenSky → 공개 CORS 중계(allorigins)
+ * 소스 순서: (중계 서버가 설정돼 있으면) 중계 서버 → adsb.lol → airplanes.live → adsb.fi → OpenSky
+ * (공개 CORS 중계는 쓰지 않음: 기준 위치가 제3자 중계를 거치지 않게)
  * 브라우저에서 막힌 소스(CORS)는 이번 실행 동안 건너뛰고, 마지막 성공 소스를 먼저 시도
  */
 (function (root) {
@@ -23,7 +24,7 @@
     return (j && j.states || []).filter(s => s[5] != null && s[6] != null).map(s => ({
       hex: String(s[0] || ''), flight: String(s[1] || '').trim(), reg: '', type: '', lat: s[6], lon: s[5], ground: !!s[8],
       alt: s[8] ? 0 : (s[7] != null ? s[7] * 3.28084 : (s[13] != null ? s[13] * 3.28084 : null)),
-      gs: s[9] != null ? s[9] * 1.94384 : null, track: s[10], vr: s[11] != null ? s[11] * 196.85 : null,
+      gs: s[9] != null ? s[9] * 1.94384 : null, track: s[10] != null && isFinite(+s[10]) ? +s[10] : null, vr: s[11] != null ? s[11] * 196.85 : null,
       squawk: String(s[14] || ''), seen: s[4] != null ? Math.max(0, Date.now() / 1000 - s[4]) : null, src: 'OpenSky'
     }));
   }
@@ -36,7 +37,6 @@
       return await r.json();
     } finally { clearTimeout(t); }
   }
-  const viaAllOrigins = u => `https://api.allorigins.win/raw?url=${encodeURIComponent(u)}`;
   const SOURCES = [
     ['adsb.lol', (f, la, lo, r) => getJson(f, `https://api.adsb.lol/v2/point/${la}/${lo}/${r}`).then(j => normalizeReadsb(j.ac, 'adsb.lol'))],
     ['airplanes.live', (f, la, lo, r) => getJson(f, `https://api.airplanes.live/v2/point/${la}/${lo}/${r}`).then(j => normalizeReadsb(j.ac, 'airplanes.live'))],
@@ -45,9 +45,6 @@
       const dLat = r / 60, dLon = r / (60 * Math.cos(la * Math.PI / 180));
       return getJson(f, `https://opensky-network.org/api/states/all?lamin=${(la - dLat).toFixed(3)}&lamax=${(la + dLat).toFixed(3)}&lomin=${(lo - dLon).toFixed(3)}&lomax=${(lo + dLon).toFixed(3)}`).then(openSkyStates);
     }],
-    // 공개 CORS 중계 — 분당 요청 제한·가용성 보장 없음 (불안정하면 중계 서버 설정 권장)
-    ['adsb.lol·공개중계', (f, la, lo, r) => getJson(f, viaAllOrigins(`https://api.adsb.lol/v2/point/${la}/${lo}/${r}`), 15000).then(j => normalizeReadsb(j.ac, 'adsb.lol·공개중계'))],
-    ['airplanes.live·공개중계', (f, la, lo, r) => getJson(f, viaAllOrigins(`https://api.airplanes.live/v2/point/${la}/${lo}/${r}`), 15000).then(j => normalizeReadsb(j.ac, 'airplanes.live·공개중계'))]
   ];
 
   /**

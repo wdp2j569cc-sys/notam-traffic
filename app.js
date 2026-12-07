@@ -1,6 +1,6 @@
 /* app.js — 내 주변 NOTAM 본체 (lock.js가 잠금 해제 후 불러옴) */
 'use strict';
-const APP_VER = 'v30';
+const APP_VER = 'v31';
 const VAPID_PUBLIC = 'BAD9VkAR9bCqI_1ssG26vBTq5G4qvh5gfQvUN70rpbKELZG3bid5gG3CsBB01m0A-EpKFjr7HxEpdfzb57w-xno';
 const AIM_URL = 'https://aim.koca.go.kr';
 const AIP_TYPES = {
@@ -454,9 +454,10 @@ function drawMap(items) {
   }
 }
 function focusMap(key) {
+  if (!map) return;
+  if (!state.showMap) { state.showMap = true; store.set('nn_map', true); applyMapVisibility(); render(); } // 숨겨져 있으면 먼저 그림
   const fg = shapes[key];
-  if (!fg || !map) return;
-  if (!state.showMap) { state.showMap = true; store.set('nn_map', true); applyMapVisibility(); render(); }
+  if (!fg) return;
   $('map').scrollIntoView({ behavior: 'smooth', block: 'start' });
   map.closePopup();
   map.once('moveend', () => fg.openPopup());
@@ -544,21 +545,27 @@ function shareUrl() {
 async function applyEncryptedHash() {
   const m = location.hash.match(/^#e(2?)=([\w-]+)$/); // #e2= 600,000회(새 링크), #e= 200,000회(예전 링크)
   if (!m || !window.CRYPT) return;
-  history.replaceState(null, '', location.pathname + location.search);
+  // 취소·실패해도 주소창의 링크는 남겨 둠 (새로고침하면 다시 물음)
   for (let i = 0; i < 3; i++) {
     const pw = prompt(i ? '암호가 맞지 않습니다. 다시 입력하세요' : '암호가 걸린 공유 링크입니다. 링크 암호를 입력하세요');
     if (!pw) return;
     try {
       const q = await CRYPT.decryptString(m[2], pw, m[1] ? 2 : 1);
-      applyHash('#' + q); drawMap.fitted = null; syncControls(); updateModeUi(); render(); return;
+      history.replaceState(null, '', location.pathname + location.search);
+      applyHash('#' + q, true); drawMap.fitted = null; syncControls(); updateModeUi(); render(); return;
     } catch (e) { /* 다시 시도 */ }
   }
-  alert('링크를 열지 못했습니다.');
+  alert('링크를 열지 못했습니다. 앱을 새로고침하면 다시 입력할 수 있습니다.');
 }
-function applyHash(hash) {
+function applyHash(hash, asked) {
   hash = hash || location.hash;
   if (!hash || hash.length < 3 || /^#e2?=/.test(hash)) return false;
   const q = new URLSearchParams(hash.slice(1));
+  if (!asked && state.mode === 'ref' && state.ref && state.ref.pts && state.ref.pts.length && q.get('p') &&
+      !confirm(`공유 링크의 조회 조건(${q.get('n') || '공유된 기준'})으로 바꿀까요?\n지금 기준「${state.ref.name || ''}」과 시간·고도 조건이 바뀝니다. (★ 저장한 기준은 그대로)`)) {
+    history.replaceState(null, '', location.pathname + location.search);
+    return false;
+  }
   const pts = (q.get('p') || '').split(';').map(s => s.split(',').map(Number)).filter(a => a.length === 2 && a.every(isFinite) && Math.abs(a[0]) <= 90 && Math.abs(a[1]) <= 180).slice(0, 200).map(([lat, lon]) => ({ lat, lon }));
   const k = ['point', 'area', 'route'].includes(q.get('k')) ? q.get('k') : 'point';
   if (pts.length) { state.ref = { kind: k, pts, name: q.get('n') || '공유된 ' + KIND_KO[k] }; state.mode = 'ref'; store.set('nn_ref', state.ref); store.set('nn_mode', 'ref'); }
@@ -1266,7 +1273,7 @@ $('shareBtn').onclick = async () => {
 };
 $('pasteBtn').onclick = () => { state.pasted = $('paste').value; store.set('nn_paste', state.pasted); render(); };
 $('pasteClr').onclick = () => { $('paste').value = state.pasted = ''; store.set('nn_paste', ''); render(); };
-document.addEventListener('visibilitychange', () => { if (!document.hidden) { locate(); loadData(); if (state.trafficOn) pollTraffic(); } });
+document.addEventListener('visibilitychange', () => { if (!document.hidden && !(window.SECURE && SECURE.locking)) { locate(); loadData(); if (state.trafficOn) pollTraffic(); } });
 
 // ───────── 시작 ─────────
 applyHash();
@@ -1283,4 +1290,5 @@ setInterval(() => { if (!document.hidden) render(); }, 60000);
 startTraffic();
 appInitDone = true;
 window.__appReady = true;
+if (window.__appReadyHook) window.__appReadyHook();
 if (missingEls.size) setTimeout(() => toast('화면 파일이 최신이 아닙니다 — 앱을 완전히 닫았다 다시 열어 주세요'), 500);

@@ -111,6 +111,17 @@ export function countByLocation(raws) {
  * 직전 건수와 비교해 의심스러운 위치: 직전 5건 이상인데 0건, 또는 직전 20건 이상인데 절반 미만
  * (서버가 오류 대신 빈 목록·일부만 돌려주는 경우를 잡기 위함)
  */
+/**
+ * 다음 회차 비교 기준 건수. 직전 회차에 '건수 급감'으로 보류된 위치는 합친 건수(옛것+새것) 대신
+ * 그때 서버가 실제로 준 건수(got)를 기준으로 삼는다 → 두 번 연속 같은 결과면 진짜 변화로 받아들임
+ * (일괄 취소·동시 만료 뒤 위치가 계속 '실패'에 갇히는 것 방지)
+ */
+export function prevCountsOf(prev) {
+  if (!prev || !Array.isArray(prev.notams)) return null;
+  const m = countByLocation(prev.notams);
+  for (const [l, st] of Object.entries(prev.locStatus || {})) if (st && st.suspect && typeof st.got === 'number') m.set(l, st.got);
+  return m;
+}
 export function suspiciousLocations(group, raws, prevCounts) {
   if (!prevCounts) return [];
   const cur = countByLocation(raws);
@@ -129,7 +140,7 @@ export async function fetchAll(locations, fetchImpl = fetch, log = console.log, 
   const f = withTimeout(fetchImpl);
   const t0 = Date.now();
   const texts = new Map();
-  const errors = [], failed = [], sources = new Set();
+  const errors = [], failed = [], suspect = [], sources = new Set();
   const cookie = await warmup(f);
   const add = arr => arr.forEach(t => texts.set(t.replace(/\s+/g, ' '), t));
   for (let i = 0; i < locations.length; i += BATCH) {
@@ -144,7 +155,7 @@ export async function fetchAll(locations, fetchImpl = fetch, log = console.log, 
     }
     if (!r.error) {
       add(r.texts); sources.add('FAA NOTAM Search');
-      if (sus.length) { errors.push(`${sus.join(',')} 건수 급감 — 직전 수집본 유지`); failed.push(...sus); }
+      if (sus.length) { errors.push(`${sus.join(',')} 건수 급감 — 직전 수집본 유지`); failed.push(...sus); suspect.push(...sus); }
       log(`${group.join(',')}: 누적 ${texts.size}건${sus.length ? ` (의심 ${sus.join(',')})` : ''}`);
       continue;
     }
@@ -153,7 +164,7 @@ export async function fetchAll(locations, fetchImpl = fetch, log = console.log, 
     if (!d.errors.length && d.notams.length) {
       const dsus = suspiciousLocations(group, d.notams, prevCounts);
       add(d.notams); sources.add('FAA DINS');
-      if (dsus.length) { errors.push(`DINS ${dsus.join(',')} 누락 — 직전 수집본 유지`); failed.push(...dsus); }
+      if (dsus.length) { errors.push(`DINS ${dsus.join(',')} 누락 — 직전 수집본 유지`); failed.push(...dsus); suspect.push(...dsus); }
       log(`${group.join(',')}: DINS로 대체, 누적 ${texts.size}건`);
       continue;
     }
@@ -161,7 +172,7 @@ export async function fetchAll(locations, fetchImpl = fetch, log = console.log, 
     failed.push(...group);
     log(`${group.join(',')}: 실패`);
   }
-  return { notams: [...texts.values()], errors, failed, sources };
+  return { notams: [...texts.values()], errors, failed, suspect, sources };
 }
 
 /** NOTAM 원문의 A) 위치지시자 목록 */
@@ -214,11 +225,13 @@ export function assemble(a, prev, locations, nowIso) {
     for (const r of keep) if (!seen.has(r.replace(/\s+/g, ' '))) { notams.push(r); reused++; }
   }
   const prevStatus = (prev && prev.locStatus) || {};
-  const counts = countByLocation(notams);
+  const counts = countByLocation(notams), gotCounts = countByLocation(a.notams);
+  const suspectSet = new Set(a.suspect || []);
   const locStatus = {};
   for (const l of locations) {
     locStatus[l] = failedSet.has(l) ? { lastOk: prevStatus[l] ? prevStatus[l].lastOk : (prev ? prev.updated : null), count: counts.get(l) || 0, failed: true }
       : { lastOk: nowIso, count: counts.get(l) || 0 };
+    if (suspectSet.has(l)) Object.assign(locStatus[l], { suspect: true, got: gotCounts.get(l) || 0 });
   }
   return { updated: nowIso, source: [...a.sources].join(' + ') || 'FAA', locations, failedLocations: a.failed, reused, locStatus, count: notams.length, errors: a.errors, notams };
 }
@@ -231,7 +244,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   const locations = readLocations(readFileSync(locFile, 'utf8'));
   let prev = null;
   try { if (prevFile && existsSync(prevFile)) prev = JSON.parse(readFileSync(prevFile, 'utf8')); } catch (e) { prev = null; }
-  const prevCounts = prev && Array.isArray(prev.notams) ? countByLocation(prev.notams) : null;
+  const prevCounts = prevCountsOf(prev);
   const a = await fetchAll(locations, fetch, console.log, prevCounts);
   a.errors.forEach(e => console.error('오류:', e));
   if (!a.notams.length) {

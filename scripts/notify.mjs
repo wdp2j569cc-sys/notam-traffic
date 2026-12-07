@@ -56,8 +56,11 @@ export function planTarget(target, curList, handled, now = Date.now(), skipLocs 
   const hits = [];
   for (const ref of target.refs || []) {
     const r = Object.assign({ buffer: 10 }, ref);
-    const res = C.evaluate(ready, { ref: r, from: now, to: now + HORIZON, altLo: -Infinity, altHi: Infinity, terrainFt: 0 })
-      .filter(x => x.rel.basis !== 'wide' && x.inWindow !== false);
+    const all = C.evaluate(ready, { ref: r, from: now, to: now + HORIZON, altLo: -Infinity, altHi: Infinity, terrainFt: 0 })
+      .filter(x => x.rel.basis !== 'wide');
+    // 기준에 걸리지만 D) 시간표상 7일 안에 활동이 없으면 처리 완료로 표시하지 않고 다음에 다시 봄
+    for (const x of all) if (x.inWindow === false) { const i = handleKeys.indexOf(x.key); if (i >= 0) { handleKeys.splice(i, 1); deferred.push(x.key); } }
+    const res = all.filter(x => x.inWindow !== false);
     for (const x of res) if (!hits.some(h => h.x.key === x.key)) hits.push({ x, ref: r });
   }
   if (!hits.length) return { msg: null, hitKeys: [], handleKeys, deferred: deferred.length };

@@ -25,10 +25,17 @@ const TIMEOUT_MS = 8000;
 const CACHE_SEC = 5;
 let osToken = null, osExp = 0;
 let lastDispatch = null; // KV가 없을 때 같은 인스턴스 안에서만 유지
+const MIN_GAP_MS = 50 * 60 * 1000;     // 수집 요청 최소 간격
+const STATUS_CACHE_MS = 5 * 60 * 1000; // /status 의 GitHub 조회 결과 재사용 (토큰 요청 한도 보호)
+let runsCache = null;
 
 export default {
   async scheduled(event, env = {}, ctx = {}) {
-    const p = dispatchWorkflow(env).then(r => saveDispatch(env, r));
+    // 예약 주기를 실수로 짧게(예: 매분) 넣어도 50분에 한 번만 요청 → Actions 연속 사용 방지
+    const p = loadDispatch(env).then(last => {
+      if (last && last.ok && Date.now() - Date.parse(last.at) < MIN_GAP_MS) return last;
+      return dispatchWorkflow(env).then(r => saveDispatch(env, r));
+    });
     if (ctx.waitUntil) ctx.waitUntil(p); else await p;
   },
   async fetch(req, env = {}, ctx = {}) {
@@ -171,16 +178,27 @@ async function saveDispatch(env, r) {
   return r;
 }
 /** /status 용: 마지막 실행 요청 결과 + GitHub의 최근 수집 실행 상태(토큰이 있을 때) */
-async function collectStatus(env, fetchImpl = fetch) {
+async function loadDispatch(env) {
   let last = lastDispatch;
   if (env.NOTAM_KV) { try { last = JSON.parse(await env.NOTAM_KV.get('lastDispatch')) || last; } catch (e) { /* 무시 */ } }
-  const out = { tokenSet: !!env.GH_TOKEN, lastDispatch: last };
+  return last;
+}
+async function collectStatus(env, fetchImpl = fetch) {
+  const out = { tokenSet: !!env.GH_TOKEN, lastDispatch: await loadDispatch(env) };
+  // 누구나 열 수 있는 주소이므로 GitHub 조회는 5분에 한 번만 (같은 인스턴스·같은 지역 캐시)
+  if (runsCache && Date.now() - runsCache.t < STATUS_CACHE_MS) return Object.assign(out, runsCache.v, { cached: true });
+  const ck = new Request('https://cache.local/collect-status');
+  const cache = typeof caches !== 'undefined' ? caches.default : null;
+  if (cache) { try { const h = await cache.match(ck); if (h) return Object.assign(out, await h.json(), { cached: true }); } catch (e) { /* 무시 */ } }
   if (env.GH_TOKEN) {
     try {
       const r = await fetchImpl(`https://api.github.com/repos/${ghRepo(env)}/actions/workflows/${ghWorkflow(env)}/runs?per_page=3`, { headers: ghHeaders(env) });
       if (r.ok) out.recentRuns = ((await r.json()).workflow_runs || []).map(x => ({ at: x.created_at, event: x.event, status: x.status, result: x.conclusion }));
       else out.recentRunsError = 'HTTP ' + r.status;
     } catch (e) { out.recentRunsError = e.message; }
+    const v = out.recentRuns ? { recentRuns: out.recentRuns } : { recentRunsError: out.recentRunsError };
+    runsCache = { t: Date.now(), v };
+    if (cache) { try { await cache.put(ck, new Response(JSON.stringify(v), { headers: { 'Cache-Control': 'max-age=300' } })); } catch (e) { /* 무시 */ } }
   }
   return out;
 }

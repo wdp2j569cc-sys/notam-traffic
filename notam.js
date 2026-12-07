@@ -64,8 +64,9 @@
   /** 반경 표현 → NM ("RADIUS 5NM", "RADIUS OF 2KM", "500M RADIUS") */
   function extractRadiusNm(text) {
     if (!text) return null;
-    const m = text.match(/RADIUS(?:\s+OF)?\s+(\d+(?:\.\d+)?)\s*(NM|KM|M)\b/) ||
-      text.match(/(\d+(?:\.\d+)?)\s*(NM|KM|M)\s+RADIUS/);
+    const m = text.match(/RADIUS(?:\s+OF)?\s*:?\s*(\d+(?:\.\d+)?)\s*(NM|KM|M)\b/) ||
+      text.match(/RADIUS(?:\s+OF)?\s*:?\s*\d+(?:\.\d+)?\s*FT\s*\/\s*(\d+(?:\.\d+)?)\s*(M)\b/) ||  // RADIUS: 180FT/55M
+      text.match(/(\d+(?:\.\d+)?)\s*(NM|KM|M)\s+(?:RADIUS|RAD\b)/);  // 500M RADIUS, 1NM RAD OF
     if (!m) return null;
     const v = +m[1];
     if (m[2] === 'NM') return v;

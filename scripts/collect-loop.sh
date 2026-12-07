@@ -11,12 +11,23 @@ ITER_MAX=$(( 11 * 60 ))     # 한 회차 최대 소요(수집 8분 + 알림·저
 END=$(( $(date +%s) + LOOP_MIN * 60 ))
 HAS_PUSH=0
 if [ -n "${PUSH_TARGETS:-}" ] && [ -n "${VAPID_PRIVATE_KEY:-}" ]; then
-  npm i --no-save --no-audit --no-fund web-push@3.6.7 >/dev/null && HAS_PUSH=1
+  # 워크플로가 비밀값 없이 미리 설치해 둠. 없을 때만 설치(설치 스크립트 실행 금지)
+  if [ -d node_modules/web-push ] || npm i --no-save --no-audit --no-fund --ignore-scripts web-push@3.6.7 >/dev/null; then HAS_PUSH=1; fi
 else
   echo "알림 설정 없음 — 알림은 건너뜀"
 fi
 # 직전 수집본과 알림 상태(이미 알린 NOTAM 목록)를 이어받음
-if git fetch -q --depth=1 origin notam-data; then
+# 받지 못한 채 진행하면 알림 기록이 지워지고 실패 위치가 빠진 채 덮어쓰게 되므로, 브랜치가 있는데 못 받으면 중단
+git ls-remote --exit-code -q origin notam-data >/dev/null 2>&1; RC=$?
+if [ "$RC" = 2 ]; then
+  echo "notam-data 브랜치 없음 — 처음부터 시작"
+else
+  OK=0
+  for n in 1 2 3; do
+    if [ "$RC" = 0 ] && git fetch -q --depth=1 origin notam-data; then OK=1; break; fi
+    sleep $((n * 10)); git ls-remote --exit-code -q origin notam-data >/dev/null 2>&1; RC=$?
+  done
+  if [ "$OK" != 1 ]; then echo "::error::직전 수집본(notam-data)을 받지 못함 — 덮어쓰지 않도록 이번 실행은 중단"; exit 1; fi
   git show FETCH_HEAD:notams.json > /tmp/prev.json 2>/dev/null || rm -f /tmp/prev.json
   git show FETCH_HEAD:notified.json > /tmp/notified.json 2>/dev/null || rm -f /tmp/notified.json
 fi

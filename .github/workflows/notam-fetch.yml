@@ -31,6 +31,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      - name: 알림 모듈 설치 (비밀값 없이, 설치 스크립트 실행 안 함)
+        run: npm i --no-save --no-audit --no-fund --ignore-scripts web-push@3.6.7 >/dev/null
       - name: 수집 (1회)
         env:
           LOOP_MIN: '0'

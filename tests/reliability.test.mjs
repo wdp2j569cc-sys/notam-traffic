@@ -108,6 +108,36 @@ test('알림: 7일 뒤 시작은 보류, 7일 안으로 들어오면 보냄', ()
   assert.equal(P.planTarget(target, cur, new Set(), Date.UTC(2026, 10, 28)).deferred, 1);
   assert.ok(P.planTarget(target, cur, new Set(), Date.UTC(2026, 11, 15)).msg);
 });
+test('알림: B)는 가깝지만 D) 시간표상 첫 활동이 7일 뒤면 처리하지 않고 기다렸다가 보냄', () => {
+  const sch = `A4/26 NOTAMN\nQ) RKRR/QRTCA/IV/BO/W/000/100/3634N12731E005\nA) RKRR B) 2612080000 C) 2701312359\nD) DEC 20 0000-0900, JAN 10 0000-0900\nE) X`;
+  const cur = list([sch]);
+  const p1 = P.planTarget(target, cur, new Set(), Date.UTC(2026, 11, 7));
+  assert.equal(p1.msg, null); assert.ok(!p1.handleKeys.includes(C.keyOf(cur[0])));
+  const p2 = P.planTarget(target, cur, new Set(p1.handleKeys), Date.UTC(2026, 11, 15));
+  assert.ok(p2.msg);
+});
+test('수집: 건수 급감으로 보류된 위치도 같은 결과가 두 번 오면 받아들임 (계속 실패에 갇히지 않음)', () => {
+  const locs = ['RKSO'];
+  const old = Array.from({ length: 24 }, (_, i) => mkRaw(`M${1000 + i}/26`, 'RKSO'));
+  let prev = F.assemble({ notams: old, failed: [], suspect: [], errors: [], sources: new Set(['x']) }, null, locs, '2026-12-07T00:00:00Z');
+  const now10 = old.slice(0, 10);
+  // 1회차: 24 → 10 은 의심 → 직전 것 유지
+  let sus = F.suspiciousLocations(locs, now10, F.prevCountsOf(prev));
+  assert.deepEqual(sus, ['RKSO']);
+  prev = F.assemble({ notams: now10, failed: sus, suspect: sus, errors: [], sources: new Set(['x']) }, prev, locs, '2026-12-07T01:00:00Z');
+  assert.equal(prev.count, 24); assert.equal(prev.locStatus.RKSO.got, 10);
+  // 2회차: 또 10 → 진짜 변화로 받아들임
+  sus = F.suspiciousLocations(locs, now10, F.prevCountsOf(prev));
+  assert.deepEqual(sus, []);
+  prev = F.assemble({ notams: now10, failed: sus, suspect: sus, errors: [], sources: new Set(['x']) }, prev, locs, '2026-12-07T02:00:00Z');
+  assert.equal(prev.count, 10); assert.deepEqual(prev.failedLocations, []);
+});
+test('파싱: 반경 표현 "1NM RAD OF", "RADIUS: 60M", "RADIUS: 180FT/55M"', () => {
+  assert.equal(N.extractRadiusNm('DRONE 1NM RAD OF 364251.5N 1273104.5E'), 1);
+  assert.ok(Math.abs(N.extractRadiusNm('RADIUS: 60M') - 0.0324) < 0.001);
+  assert.ok(Math.abs(N.extractRadiusNm('RADIUS: 180FT/55M') - 0.0297) < 0.001);
+  assert.equal(N.extractRadiusNm('RADAR UNSERVICEABLE 5NM'), null);
+});
 test('알림: 구독 식별자는 주소 해시 16자리', () => {
   assert.match(P.targetId(target), /^[0-9a-f]{16}$/);
 });

@@ -19,7 +19,7 @@ test('readsb·OpenSky 형식 정리', () => {
 });
 test('브라우저 차단 소스는 건너뛰고 다음 소스 사용, 차단 기억', async () => {
   const calls = [];
-  const f = async url => { calls.push(url); if (url.includes('adsb.lol') && !url.includes('allorigins')) throw new TypeError('Load failed'); return ok({ ac: [ac('a1', 37, 127, 3000)] }); };
+  const f = async url => { calls.push(url); if (url.includes('adsb.lol')) throw new TypeError('Load failed'); return ok({ ac: [ac('a1', 37, 127, 3000)] }); };
   const blocked = new Set();
   const r = await T.fetchTraffic({ lat: 37, lon: 127, r: 20, fetchImpl: f, blocked });
   assert.equal(r.source, 'airplanes.live'); assert.ok(blocked.has('adsb.lol'));
@@ -111,5 +111,12 @@ test('중계 서버: 예약 실행이 GitHub 수집을 1회 요청, 토큰 없�
     const txt = await res.text(), j = JSON.parse(txt);
     assert.equal(j.collect.tokenSet, true); assert.equal(j.collect.lastDispatch.ok, true);
     assert.equal(j.collect.recentRuns[0].result, 'success'); assert.ok(!txt.includes('secret-token'));
+    // 예약이 바로 또 와도(설정 실수로 매분 등) 50분 안에는 다시 요청하지 않음
+    let n = 0; const f0 = globalThis.fetch; globalThis.fetch = async (u, i) => { if (String(u).includes('/dispatches')) n++; return f0(u, i); };
+    await M.default.scheduled({}, env, {}); assert.equal(n, 0);
+    // /status 를 여러 번 열어도 GitHub 조회는 5분에 한 번
+    let q = 0; globalThis.fetch = async (u, i) => { q++; return f0(u, i); };
+    for (let k = 0; k < 5; k++) await M.default.fetch(new Request('https://relay.test/status'), env, {});
+    assert.equal(q, 0);
   } finally { globalThis.fetch = real; }
 });

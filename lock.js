@@ -12,7 +12,8 @@
   const SENSITIVE = ['nn_pos', 'nn_mode', 'nn_ref', 'nn_saved2', 'nn_saved', 'nn_point', 'nn_checks', 'nn_paste',
     'nn_altLo', 'nn_altHi', 'nn_terrain', 'nn_win', 'nn_radius', 'nn_unchk'];
   const enc = new TextEncoder(), dec = new TextDecoder();
-  const b64 = u8 => btoa(String.fromCharCode(...u8));
+  // 큰 데이터도 되게 나눠서 변환 (한 번에 펼치면 Safari에서 인자 개수 한도(약 65,536)를 넘어 저장이 멈춤)
+  const b64 = u8 => { let s = ''; for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000)); return btoa(s); };
   const unb64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
   const $ = id => document.getElementById(id);
 
@@ -84,23 +85,24 @@
   // ───────── 금고 ─────────
   const readJSON = (k, d) => { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } };
   // cur = {key, salt}: 키와 솔트는 항상 한 쌍으로 바꿈 (암호 변경 중 저장돼도 어긋나지 않게)
-  let cur = null, data = {}, saveTimer = null, dirty = false, chain = Promise.resolve(), warned = false;
+  let cur = null, data = {}, saveTimer = null, dirty = false, chain = Promise.resolve(), warned = false, saveErr = null;
 
   /** 저장은 하나씩 순서대로 (늦게 끝난 옛 저장이 새 저장을 덮지 않게) */
   function persist() {
     clearTimeout(saveTimer); saveTimer = null;
     chain = chain.then(async () => {
       if (!cur || !dirty) return;
-      dirty = false;
-      const { key, salt } = cur;
-      const box = await sealWithKey(key, JSON.stringify(data));
+      dirty = false; saveErr = null;
       try {
+        const { key, salt } = cur;
+        const box = await sealWithKey(key, JSON.stringify(data));
         localStorage.setItem(VAULT, JSON.stringify({ v: 1, iter: ITER, salt: b64(salt), iv: box.iv, ct: box.ct }));
       } catch (e) {
-        dirty = true;
-        if (!warned) { warned = true; alert('저장 공간이 부족해 암호화 저장에 실패했습니다. 오래된 데이터 정리가 필요합니다: ' + e.message); }
+        dirty = true; saveErr = e;
+        console.error('vault save', e);
+        if (!warned) { warned = true; alert('⚠︎ 암호화 저장에 실패했습니다. 이번에 바꾼 내용이 다음 실행 때 남지 않을 수 있습니다.\n(' + e.message + ')\n붙여넣은 원문이 매우 크면 지워 주세요.'); }
       }
-    }).catch(e => console.error('vault save', e));
+    });
     return chain;
   }
   function schedule() { dirty = true; clearTimeout(saveTimer); saveTimer = setTimeout(persist, 100); }
@@ -143,8 +145,10 @@
     const salt = crypto.getRandomValues(new Uint8Array(16));
     const key = await deriveKey(newPw, salt, ITER);
     await chain;                 // 진행 중 저장이 끝난 뒤
+    const prev = cur;
     cur = { key, salt };         // 키·솔트를 한 번에 교체
     dirty = true; await persist();
+    if (saveErr) { cur = prev; dirty = true; throw new Error('새 암호로 저장하지 못해 기존 암호를 유지합니다 (' + saveErr.message + ')'); }
   }
   function wipe() {
     localStorage.removeItem(VAULT); localStorage.removeItem(FAIL);
@@ -164,7 +168,8 @@
   #lock .err { color:#ff6b6b; min-height:22px; font-size:14px; }
   .pwm { margin:-4px 0 10px; } .pwm i { display:block; height:5px; border-radius:3px; width:0; transition:width .2s; }
   .pwm span { display:block; font-size:12.5px; color:#8b98a5; margin-top:3px; }
-  body.locked > header, body.locked > main, body.locked > #pickRow { display:none !important; }`;
+  body.locked > header, body.locked > main, body.locked > #pickRow { display:none !important; }
+  body.veiled > header, body.veiled > main, body.veiled > #pickRow, body.veiled > #sheet { visibility:hidden !important; }`;
   function screen(html) {
     let el = $('lock');
     if (!el) {
@@ -272,10 +277,13 @@
     const el = $('lock'); if (el) el.remove();
     document.body.classList.remove('locked');
     document.addEventListener('visibilitychange', () => {
-      if (document.hidden) { hiddenAt = Date.now(); persist(); }
-      else if (hiddenAt) {
-        const m = window.SECURE.getAutoMin();
-        if (m > 0 && Date.now() - hiddenAt > m * 60000) lockNow();
+      const m = window.SECURE.getAutoMin();
+      if (document.hidden) {
+        hiddenAt = Date.now(); persist();
+        if (m > 0) document.body.classList.add('veiled'); // 앱 전환 화면 미리보기에 내용이 보이지 않게
+      } else {
+        if (hiddenAt && m > 0 && Date.now() - hiddenAt > m * 60000) { window.SECURE.locking = true; lockNow(); return; }
+        document.body.classList.remove('veiled');
       }
     });
     window.addEventListener('pagehide', () => { persist(); });
@@ -284,8 +292,10 @@
     const fail = why => {
       if (window.__appReady || $('lock')) return;
       screen(`<h2>⚠︎ 앱을 불러오지 못했습니다</h2><p>${why}<br>통신 상태를 확인한 뒤 다시 열어 주세요. 저장한 정보는 그대로 있습니다.</p>
-        <button onclick="location.reload()">다시 불러오기</button>`);
+        <button onclick="location.reload()">다시 불러오기</button>`).dataset.fail = '1';
     };
+    // 실패 안내 뒤에라도 본체가 늦게 다 불러와지면 안내를 걷어냄
+    window.__appReadyHook = () => { const el = $('lock'); if (el && el.dataset.fail) { el.remove(); document.body.classList.remove('locked'); } };
     s.onerror = () => fail('본체 파일(app.js)을 받지 못했습니다.');
     window.addEventListener('error', e => { if (!window.__appReady) setTimeout(() => fail('초기화 중 오류: ' + String(e.message || '').slice(0, 80).replace(/[<>&]/g, '')), 300); });
     setTimeout(() => fail('불러오기가 너무 오래 걸립니다.'), 15000);
