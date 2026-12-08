@@ -201,121 +201,6 @@
     return inside;
   }
 
-  /** 점→선분 최소거리 [NM] (국소 평면 근사, 수십 NM 범위에서 충분) */
-  function distToSegmentNm(lat, lon, a, b) {
-    const k = Math.cos(toRad(lat));
-    const ax = (a[1] - lon) * 60 * k, ay = (a[0] - lat) * 60;
-    const bx = (b[1] - lon) * 60 * k, by = (b[0] - lat) * 60;
-    const dx = bx - ax, dy = by - ay;
-    const L2 = dx * dx + dy * dy;
-    let tt = L2 ? -(ax * dx + ay * dy) / L2 : 0;
-    tt = Math.max(0, Math.min(1, tt));
-    const px = ax + tt * dx, py = ay + tt * dy;
-    return Math.hypot(px, py);
-  }
-
-  /**
-   * 지역 관련성 판정. 반환 { relevant, distNm, basis }
-   * basis: 'inside' | 'geometry' | 'qcircle' | 'wide' | 'location'
-   */
-  function areaRelevance(n, lat, lon, radiusNm, opts) {
-    opts = opts || {};
-    let best = Infinity, basis = null;
-    for (const g of n.geoms) {
-      if (g.kind === 'polygon') {
-        if (pointInPolygon(lat, lon, g.pts)) return { relevant: true, distNm: 0, basis: 'inside' };
-        for (let i = 0; i < g.pts.length; i++) {
-          const d = distToSegmentNm(lat, lon, g.pts[i], g.pts[(i + 1) % g.pts.length]);
-          if (d < best) { best = d; basis = 'geometry'; }
-        }
-      } else if (g.kind === 'circle') {
-        const d = Math.max(0, distNm(lat, lon, g.center[0], g.center[1]) - g.radiusNm);
-        if (d === 0) return { relevant: true, distNm: 0, basis: 'inside' };
-        if (d < best) { best = d; basis = 'geometry'; }
-      } else if (g.kind === 'point') {
-        const d = distNm(lat, lon, g.center[0], g.center[1]);
-        if (d < best) { best = d; basis = 'geometry'; }
-      }
-    }
-    if (basis) return { relevant: best <= radiusNm, distNm: best, basis };
-
-    if (n.q) {
-      const qr = n.q.radiusNm == null ? 0 : n.q.radiusNm;
-      if (qr >= 999) return { relevant: !!opts.includeWide, distNm: null, basis: 'wide' };
-      const d = Math.max(0, distNm(lat, lon, n.q.lat, n.q.lon) - qr);
-      return { relevant: d <= radiusNm, distNm: d, basis: 'qcircle' };
-    }
-    // 좌표 정보가 없으면 위치지시자로만 판단
-    if (opts.locations && n.locations.some(l => opts.locations.includes(l))) {
-      return { relevant: true, distNm: null, basis: 'location' };
-    }
-    return { relevant: false, distNm: null, basis: null };
-  }
-
-  /** 시간창 판정: 'active' | 'upcoming' | 'expired' | 'overlap' */
-  function timeStatus(n, winStart, winEnd) {
-    const s = n.start ? n.start.getTime() : -Infinity;
-    const e = n.end ? n.end.getTime() : Infinity;
-    const ws = winStart.getTime(), we = winEnd.getTime();
-    if (s > we) return 'after';
-    if (e < ws) return 'before';
-    return 'overlap';
-  }
-
-  /**
-   * 목록 필터.
-   * opts: { lat, lon, radiusNm, winStart, winEnd, includeWide, locations }
-   */
-  function filterNotams(list, opts) {
-    const cancelled = new Set(list.filter(n => n.type === 'NOTAMC' && n.refId).map(n => n.refId));
-    const replaced = new Set(list.filter(n => n.type === 'NOTAMR' && n.refId).map(n => n.refId));
-    const out = [];
-    const seen = new Set();
-    for (const n of list) {
-      if (n.type === 'NOTAMC') continue;
-      if (n.id && (cancelled.has(n.id) || replaced.has(n.id))) continue;
-      const key = n.id ? n.id + '|' + (n.locations[0] || '') : n.raw;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      const ts = timeStatus(n, opts.winStart, opts.winEnd);
-      if (ts !== 'overlap') continue;
-      const ar = areaRelevance(n, opts.lat, opts.lon, opts.radiusNm, opts);
-      if (!ar.relevant) continue;
-      out.push(Object.assign({}, n, { area: ar, schedOk: scheduleOverlap(n, opts.winStart, opts.winEnd) }));
-    }
-    out.sort((a, b) => {
-      const sa = a.schedOk === false ? 1 : 0, sb = b.schedOk === false ? 1 : 0;
-      if (sa !== sb) return sa - sb;
-      const da = a.area.distNm == null ? 1e9 : a.area.distNm;
-      const db = b.area.distNm == null ? 1e9 : b.area.distNm;
-      return da - db;
-    });
-    return out;
-  }
-
-  /**
-   * D) 항목이 단순 일일 시간대("0000-0900", "DAILY 2300-0600", "0100-0300 0500-0700")일 때
-   * 시간창(UTC)과 겹치는지 판정. true/false, 해석 불가 시 null.
-   */
-  function scheduleOverlap(n, winStart, winEnd) {
-    if (!n.schedule) return null;
-    const s = n.schedule.replace(/\bDAILY\b|\bDLY\b|,/g, ' ').trim();
-    if (!/^(\d{4}-\d{4}\s*)+$/.test(s)) return null;
-    const spans = s.match(/\d{4}-\d{4}/g).map(x => {
-      const [a, b] = x.split('-');
-      return [(+a.slice(0, 2)) * 60 + +a.slice(2), (+b.slice(0, 2)) * 60 + +b.slice(2)];
-    });
-    const day0 = Date.UTC(winStart.getUTCFullYear(), winStart.getUTCMonth(), winStart.getUTCDate()) - 864e5;
-    for (let d = day0; d <= winEnd.getTime(); d += 864e5) {
-      for (const [a, b] of spans) {
-        const st = d + a * 6e4;
-        const en = d + (b > a ? b : b + 1440) * 6e4; // 자정 넘김 처리
-        if (st < winEnd.getTime() && en > winStart.getTime()) return true;
-      }
-    }
-    return false;
-  }
-
   /** Q코드 2·3번째 글자 → 간단 분류 */
   function qCategory(qcode) {
     if (!qcode || qcode.length < 3) return '기타';
@@ -347,7 +232,7 @@
 
   const api = {
     distNm, bearingDeg, parseNotamTime, parseQCoord, extractCoords, extractRadiusNm,
-    parseNotam, splitNotams, pointInPolygon, areaRelevance, timeStatus, filterNotams, scheduleOverlap,
+    parseNotam, splitNotams, pointInPolygon,
     qCategory, findIcaoTexts
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

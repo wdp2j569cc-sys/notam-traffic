@@ -11,6 +11,8 @@ const require = createRequire(import.meta.url);
 const N = require('../notam.js');
 globalThis.NOTAM = N;
 const C = require('../nearby-core.js');
+globalThis.NEAR = C;
+const SECTIONS = require('../sections.js');
 
 export const VAPID_PUBLIC = 'BAD9VkAR9bCqI_1ssG26vBTq5G4qvh5gfQvUN70rpbKELZG3bid5gG3CsBB01m0A-EpKFjr7HxEpdfzb57w-xno';
 const DAY = 864e5, HORIZON = 7 * DAY;
@@ -54,11 +56,12 @@ export function planTarget(target, curList, handled, now = Date.now(), skipLocs 
   const hits = [];
   for (const ref of target.refs || []) {
     const r = Object.assign({ buffer: 10 }, ref);
-    const all = C.evaluate(ready, { ref: r, from: now, to: now + HORIZON, altLo: -Infinity, altHi: Infinity, terrainFt: 0 })
-      .filter(x => x.rel.basis !== 'wide');
+    // 앱 화면과 같은 구역 판정 (7일 창, 고도 제한 없음). 광역은 알리지 않고, 위치 불명은 놓치지 않게 알림
+    const v = SECTIONS.classify(ready, { ref: r, window: { h: 'c', from: now, to: now + HORIZON }, now });
+    const later = [...v.noWin, ...v.unk.filter(x => x.inWindow === false)];
+    const res = [...v.main, ...v.unk.filter(x => x.inWindow !== false)];
     // 기준에 걸리지만 D) 시간표상 7일 안에 활동이 없으면 처리 완료로 표시하지 않고 다음에 다시 봄
-    for (const x of all) if (x.inWindow === false) { const i = handleKeys.indexOf(x.key); if (i >= 0) { handleKeys.splice(i, 1); deferred.push(x.key); } }
-    const res = all.filter(x => x.inWindow !== false);
+    for (const x of later) { const i = handleKeys.indexOf(x.key); if (i >= 0) { handleKeys.splice(i, 1); deferred.push(x.key); } }
     for (const x of res) if (!hits.some(h => h.x.key === x.key)) hits.push({ x, ref: r });
   }
   if (!hits.length) return { msg: null, hitKeys: [], handleKeys, deferred: deferred.length };

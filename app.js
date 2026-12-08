@@ -91,12 +91,7 @@ const toLocalInput = ms => { const d = new Date(ms + 9 * 3600e3); return d.toISO
 const fromLocalInput = v => { const m = String(v).match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/); return m ? Date.UTC(+m[1], m[2] - 1, +m[3], +m[4], +m[5]) - 9 * 3600e3 : null; };
 
 /** 조회 시간창 [from, to] (ms) */
-function windowRange() {
-  const now = Date.now();
-  if (state.win.h === 'c' && state.win.from && state.win.to && state.win.to > state.win.from) return [state.win.from, state.win.to];
-  const h = state.win.h === 'c' ? 0 : state.win.h;
-  return [now, now + Math.max(h * 3600e3, 60e3)];
-}
+function windowRange() { return SECTIONS.windowRange(state.win, Date.now()); }
 
 // ───────── 기준 형상 ─────────
 const fmtLL = p => `${p.lat.toFixed(4)}, ${p.lon.toFixed(4)}`;
@@ -166,7 +161,7 @@ function card(x, key) {
   const n = x.n, now = Date.now(), a = x.rel;
   keyMap[key] = x.key;
   const inside = a.basis === 'inside';
-  const ns = NEAR.nowState(n, now);
+  const ns = x.now || NEAR.nowState(n, now);
   let b = '';
   if (x.isNew) b += `<span class="badge b-new">${x.changed ? '변경' : 'NEW'}</span>`;
   if (inside) b += `<span class="badge b-in">${state.mode !== 'ref' ? '현재 위치 포함' : state.ref.kind === 'point' ? '기준점 포함' : '기준과 겹침'}</span>`;
@@ -175,16 +170,15 @@ function card(x, key) {
   else if (ns.next) b += `<span class="badge b-soon">다음 ${kstStr(ns.next[0])}</span>`;
   else b += '<span class="badge b-off">7일 내 운용 없음</span>';
   if (x.alt.agl) b += '<span class="badge b-agl">AGL</span>';
-  if (n.est && n.end && n.end.getTime() < now) b += '<span class="badge b-unk">예상 종료(EST) 경과 — 유효 여부 확인</span>';
+  if (x.estExpired) b += '<span class="badge b-unk">예상 종료(EST) 경과 — 유효 여부 확인</span>';
   let dist = '';
   if (inside) dist = '겹침';
   else if (a.basis === 'qcircle' && a.distNm === 0) dist = 'Q원 범위 안';
   else if (a.basis === 'location') dist = a.distNm === 0 ? '비행장 범위 안' : `${a.distNm < 10 ? a.distNm.toFixed(1) : Math.round(a.distNm)} NM (비행장 기준)`;
   else if (a.basis === 'unknown') dist = '위치 미상';
   else if (a.distNm != null) {
-    const r = refShape(), c = a.center, rp = r.kind === 'point' ? r.pts[0] : null;
     dist = `${a.distNm < 10 ? a.distNm.toFixed(1) : Math.round(a.distNm)} NM` +
-      (c && rp ? ' ' + dirName(NOTAM.bearingDeg(rp.lat, rp.lon, c[0], c[1])) : '') + (a.basis === 'qcircle' ? ' (Q원)' : '');
+      (x.bearingDeg != null ? ' ' + dirName(x.bearingDeg) : '') + (a.basis === 'qcircle' ? ' (Q원)' : '');
   }
   const B = n.start ? n.start.getTime() : null, C = n.end ? n.end.getTime() : null;
   const valid = `${B ? both(B) : '?'} ~ ${n.perm ? 'PERM' : C ? both(C) : '?'}${n.est ? ' EST' : ''}`;
@@ -242,23 +236,12 @@ function render() {
     hideSections(); return;
   }
   const af = altFilter();
-  const res = NEAR.evaluate(list, { ref, from, to, altLo: af.lo, altHi: af.hi, terrainFt: +state.terrain || 0 });
   const base = baselineInfo();
-  for (const x of res) {
-    x.isNew = !!(base && !base.keys.has(x.key));
-    x.changed = x.isNew && x.n.type === 'NOTAMR' && !!x.n.refId && base.ids.has(x.n.refId);
-  }
-  const wide = res.filter(x => x.rel.basis === 'wide');
-  const unk = res.filter(x => x.rel.basis === 'unknown');
-  const local = res.filter(x => x.rel.basis !== 'wide' && x.rel.basis !== 'unknown');
-  const altOut = local.filter(x => !x.altOk);
-  const noWin = local.filter(x => x.altOk && x.inWindow === false);
-  let main = local.filter(x => x.altOk && x.inWindow !== false);
-  let opHidden = 0;
-  if (state.op) { const all = main.length; main = main.filter(x => { const s = NEAR.nowState(x.n, now); return !s.known || s.active || (s.next && s.next[0] - now < 3 * 3600e3); }); opHidden = all - main.length; }
+  // 구역 판정은 sections.js (알림과 같은 규칙)
+  const v = SECTIONS.classify(list, { ref, window: state.win, band: af, terrainFt: +state.terrain || 0, op: state.op, baseline: base, now });
+  const { main, noWin, altOut, wide, unk, soon, gone } = v, opHidden = v.counts.opHidden, newCnt = v.counts.new;
   const unchecked = main.filter(x => !state.checks[x.key]).length;
   const shown = state.onlyUnchecked ? main.filter(x => !state.checks[x.key]) : main;
-  const newCnt = main.filter(x => x.isNew).length;
 
   lastCounts = { main: main.length, noWin: noWin.length };
   $('summary').innerHTML = (state.win.h === 'c' ? `📅 <b>${kstStr(from)}–${kstStr(to)}</b> 기간 · ` : '') + `표시 <b>${shown.length}</b>건 · 확인 <b>${main.length - unchecked}/${main.length}</b>` +
@@ -271,17 +254,11 @@ function render() {
   section('altOut', altOut, '시험 고도 범위 밖 NOTAM', 'a');
   section('wide', wide, '광역 NOTAM (FIR·레이더 범위 등)', 'w');
   section('unk', unk, '위치 확인 필요 NOTAM (좌표 없음 — 원문의 위치를 직접 확인)', 'u');
-  // '지금'·수행 모드: 조회 시간 뒤 3시간 안에 시작하는 NOTAM을 따로 보여 줌 (출발 직전 확인에서 놓치지 않게)
-  let soon = [];
-  if (state.win.h !== 'c' && state.win.h < 6) {
-    const shownKeys = new Set(res.map(x => x.key));
-    soon = NEAR.evaluate(list, { ref, from: to, to: now + 3 * 3600e3, altLo: af.lo, altHi: af.hi, terrainFt: +state.terrain || 0 })
-      .filter(x => !shownKeys.has(x.key) && x.rel.basis !== 'wide' && x.inWindow !== false);
-  }
+  // '지금'·수행 모드: 곧 운용이 시작되는 NOTAM을 따로 보여 줌 (출발 직전 확인에서 놓치지 않게)
   section('soon', soon, '곧 시작 — 3시간 안에 운용이 시작되는 NOTAM', 's');
   renderAip(ref, af);
   if (typeof renderTraffic === 'function' && state.trafficOn) renderTraffic();
-  renderGone(base, ref, from, to, af, list);
+  renderGone(base, gone);
   drawMap(main.map((x, i) => ({ x, key: 'm' + i })));
   $('baseBtn').textContent = newCnt ? `✔ 지금까지 확인 (NEW ${newCnt})` : '✔ 지금까지 확인';
 }
@@ -309,11 +286,8 @@ function section(id, arr, title, p) {
   $(id).innerHTML = arr.map((x, i) => card(x, p + i)).join('');
 }
 function hideSections() { ['noWin', 'altOut', 'wide', 'unk', 'soon', 'gone'].forEach(id => $(id + 'Box').hidden = true); }
-function renderGone(base, ref, from, to, af, list) {
+function renderGone(base, gone) {
   if (!base) { $('goneBox').hidden = true; return; }
-  const cur = new Set(list.map(NEAR.keyOf));
-  const gone = NEAR.evaluate(base.list.filter(n => !cur.has(NEAR.keyOf(n))), { ref, from, to, altLo: af.lo, altHi: af.hi, terrainFt: +state.terrain || 0 })
-    .filter(x => x.rel.basis !== 'wide');
   $('goneBox').hidden = !gone.length;
   const t = `기준 이후 사라진 NOTAM (취소·대체·만료) ${gone.length}건`;
   $('goneSum').textContent = t; $('goneTitle').textContent = t;

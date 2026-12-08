@@ -3,7 +3,7 @@ const CACHE = 'notam-traffic-v31';
 const TILES = 'notam-tiles-v1';
 const TILE_MAX = 3000; // 저장할 최대 타일 수 (약 50~60MB 이내)
 const SHELL = [
-  './', './index.html', './notam.js', './nearby-core.js', './traffic.js', './lock.js', './app.js', './manifest.webmanifest', './icon.svg', './icon-180.png',
+  './', './index.html', './notam.js', './nearby-core.js', './sections.js', './traffic.js', './lock.js', './app.js', './manifest.webmanifest', './icon.svg', './icon-180.png',
   './vendor/leaflet/leaflet.css', './vendor/leaflet/leaflet.js'
 ];
 
