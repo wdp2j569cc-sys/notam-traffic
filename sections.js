@@ -63,7 +63,7 @@
     const unk = res.filter(x => x.rel.basis === 'unknown');
     const local = res.filter(x => x.rel.basis !== 'wide' && x.rel.basis !== 'unknown');
     const altOut = local.filter(x => !x.altOk);
-    const noWin = local.filter(x => x.altOk && x.inWindow === false);
+    let noWin = local.filter(x => x.altOk && x.inWindow === false);
     let main = local.filter(x => x.altOk && x.inWindow !== false);
     let opHidden = 0;
     if (o.op) {
@@ -72,19 +72,24 @@
       opHidden = all - main.length;
     }
 
-    // 곧 시작: 사전 설정 창이 짧을 때, 창 끝부터 지금+3시간 사이에 시작하는 것
+    // 곧 시작: 사전 설정 창이 짧을 때, 지금 창에는 운용이 없지만 지금+3시간 안에 운용이 시작되는 것
+    //  - 유효기간(B)이 창 뒤에 시작하는 것뿐 아니라, D) 시간표상 곧 시작하는 것(시간 밖 구역에 있던 것)도 포함
+    //  - 광역·고도 범위 밖은 제외
     let soon = [];
     if (!custom && windowHours(o.window) < POLICY.SOON_MAX_H) {
-      const shownKeys = new Set(res.map(x => x.key));
-      soon = ev(notams, to, now + POLICY.SOON_AHEAD_MS)
-        .filter(x => !shownKeys.has(x.key) && x.rel.basis !== 'wide' && x.inWindow !== false).map(decorate);
+      const later = new Set(noWin.map(x => x.key));
+      const shownKeys = new Set(res.filter(x => !later.has(x.key)).map(x => x.key));
+      soon = ev(notams, from, now + POLICY.SOON_AHEAD_MS)
+        .filter(x => !shownKeys.has(x.key) && x.rel.basis !== 'wide' && x.altOk && x.inWindow !== false).map(decorate);
+      const soonKeys = new Set(soon.map(x => x.key));
+      noWin = noWin.filter(x => !soonKeys.has(x.key));
     }
 
-    // 직전 확인 이후 목록에서 사라진 것
+    // 직전 확인 이후 취소·대체된 것 (만료된 것은 유효기간이 창과 겹치지 않아 빠짐). 광역·고도 범위 밖 제외
     let gone = [];
     if (base) {
       const cur = new Set(notams.map(NEAR.keyOf));
-      gone = ev(base.list.filter(n => !cur.has(NEAR.keyOf(n))), from, to).filter(x => x.rel.basis !== 'wide').map(decorate);
+      gone = ev(base.list.filter(n => !cur.has(NEAR.keyOf(n))), from, to).filter(x => x.rel.basis !== 'wide' && x.altOk).map(decorate);
       gone.forEach(x => { x.isNew = false; x.changed = false; });
     }
 

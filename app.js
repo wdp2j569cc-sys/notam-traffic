@@ -1,6 +1,6 @@
 /* app.js — 내 주변 NOTAM 본체 (lock.js가 잠금 해제 후 불러옴) */
 'use strict';
-const APP_VER = 'v31';
+const APP_VER = 'v32';
 const VAPID_PUBLIC = 'BAD9VkAR9bCqI_1ssG26vBTq5G4qvh5gfQvUN70rpbKELZG3bid5gG3CsBB01m0A-EpKFjr7HxEpdfzb57w-xno';
 const AIM_URL = 'https://aim.koca.go.kr';
 const AIP_TYPES = {
@@ -289,7 +289,7 @@ function hideSections() { ['noWin', 'altOut', 'wide', 'unk', 'soon', 'gone'].for
 function renderGone(base, gone) {
   if (!base) { $('goneBox').hidden = true; return; }
   $('goneBox').hidden = !gone.length;
-  const t = `기준 이후 사라진 NOTAM (취소·대체·만료) ${gone.length}건`;
+  const t = `기준 이후 취소·대체된 NOTAM ${gone.length}건`;
   $('goneSum').textContent = t; $('goneTitle').textContent = t;
   $('gone').innerHTML = gone.map((x, i) => card(x, 'g' + i)).join('');
 }

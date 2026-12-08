@@ -80,16 +80,22 @@ test('항목 부가 정보: 현재 상태·방위·EST 경과를 미리 계산',
   assert.equal(x.estExpired, false);
 });
 
-// ── 지금 동작 고정 (이슈 #2 결정에 따라 다음 단계에서 바꿈) ──
-test('[현행] 시간표상 1시간 뒤 시작하는 NOTAM은 곧 시작이 아니라 시간 밖에 숨음', () => {
-  const v = run([mk('A0018/26', { d: 'DEC 07 0500-0900' })]);
-  assert.deepEqual([keys(v.noWin), keys(v.soon)], [['A0018/26'], []]);
+// ── 이슈 #2 결정: 곧 시작·사라진 NOTAM 규칙 ──
+test('곧 시작: D) 시간표상 1시간 뒤 시작하는 NOTAM도 곧 시작에 (시간 밖에서 옮김), NEW 표시', () => {
+  const v = run([mk('A0018/26', { d: 'DEC 07 0500-0900' })], { baseline: { notams: [] } });
+  assert.deepEqual([keys(v.noWin), keys(v.soon)], [[], ['A0018/26']]);
+  assert.equal(v.soon[0].isNew, true);
+  assert.equal(v.counts.noWin, 0, '시간 밖 개수도 옮긴 뒤 기준');
 });
-test('[현행] 곧 시작·사라진 NOTAM은 고도 범위 밖도 포함', () => {
+test('곧 시작: 3시간 넘게 남은 시간표는 그대로 시간 밖', () => {
+  const v = run([mk('A0022/26', { d: 'DEC 07 1000-1200' })]);
+  assert.deepEqual([keys(v.noWin), keys(v.soon)], [['A0022/26'], []]);
+});
+test('곧 시작·사라진 NOTAM: 고도 범위 밖은 제외', () => {
   const hi = { alt: '050/090' };
-  const v1 = run([mk('A0019/26', Object.assign({ b: '2612070600' }, hi))], { band: { lo: 0, hi: 3000 } });
-  assert.deepEqual(keys(v1.soon), ['A0019/26']);
+  const v1 = run([mk('A0019/26', Object.assign({ b: '2612070600' }, hi)), mk('A0023/26', Object.assign({ d: 'DEC 07 0500-0900' }, hi))], { band: { lo: 0, hi: 3000 } });
+  assert.deepEqual(keys(v1.soon), []);
   const g = mk('A0020/26', hi);
-  const v2 = run([mk('A0021/26')], { band: { lo: 0, hi: 3000 }, baseline: { notams: [g] } });
-  assert.deepEqual(keys(v2.gone), ['A0020/26']);
+  const v2 = run([mk('A0021/26')], { band: { lo: 0, hi: 3000 }, baseline: { notams: [g, mk('A0024/26')] } });
+  assert.deepEqual(keys(v2.gone), ['A0024/26']);
 });
