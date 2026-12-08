@@ -1,7 +1,5 @@
-// GitHub Actions에서 주기적으로 실행: FAA NOTAM Search(키 불필요)에서 NOTAM 원문을 받아 notams.json으로 저장.
-// 사용: node scripts/fetch-notams.mjs [locations.txt] [out.json]
-import { readFileSync, writeFileSync, existsSync } from 'node:fs';
-// @@CORE-START — 수집 핵심 (Node 전용 기능 없이 작성: 다른 실행 환경으로 옮기기 쉽게)
+// FAA NOTAM Search(키 불필요, 실패 시 DINS)에서 NOTAM 원문을 받고 게시용 notams.json 객체를 만듦.
+// 실행 흐름은 collection-run.mjs (runCollection)가 담당.
 
 const SEARCH_URL = 'https://notams.aim.faa.gov/notamSearch/search';
 const BATCH = 10;        // 한 번에 묻는 위치지시자 수
@@ -234,26 +232,4 @@ export function assemble(a, prev, locations, nowIso) {
     if (suspectSet.has(l)) Object.assign(locStatus[l], { suspect: true, got: gotCounts.get(l) || 0 });
   }
   return { updated: nowIso, source: [...a.sources].join(' + ') || 'FAA', locations, failedLocations: a.failed, reused, locStatus, count: notams.length, errors: a.errors, notams };
-}
-// @@CORE-END
-
-if (import.meta.url === `file://${process.argv[1]}`) {
-  const locFile = process.argv[2] || 'notam-locations.txt';
-  const out = process.argv[3] || 'notams.json';
-  const prevFile = process.argv[4];
-  const locations = readLocations(readFileSync(locFile, 'utf8'));
-  let prev = null;
-  try { if (prevFile && existsSync(prevFile)) prev = JSON.parse(readFileSync(prevFile, 'utf8')); } catch (e) { prev = null; }
-  const prevCounts = prevCountsOf(prev);
-  const a = await fetchAll(locations, fetch, console.log, prevCounts);
-  a.errors.forEach(e => console.error('오류:', e));
-  if (!a.notams.length) {
-    console.error('NOTAM을 하나도 받지 못했습니다. 기존 데이터를 유지합니다.');
-    process.exit(1);
-  }
-  const data = assemble(a, prev, locations, new Date().toISOString());
-  if (data.reused) console.error(`실패한 위치 ${a.failed.join(',')} — 직전 수집본(${prev.updated}) NOTAM ${data.reused}건 유지`);
-  writeFileSync(out, JSON.stringify(data));
-  const notams = data.notams;
-  console.log(`저장: ${out} (${notams.length}건${a.failed.length ? `, 실패 위치 ${a.failed.length}개` : ''})`);
 }

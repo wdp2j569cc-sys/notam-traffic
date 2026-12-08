@@ -1,6 +1,6 @@
 name: NOTAM 자동 수집
 
-# 한 번 실행에 한 번만 수집한다 (1~3분). 스스로 다음 실행을 시작하거나 반복하지 않는다 (계정 제한 방지).
+# 한 번 실행에 한 번만 수집한다 (1~3분, scripts/collect.mjs). 스스로 다음 실행을 시작하거나 반복하지 않는다 (계정 제한 방지).
 # 정시 실행: Cloudflare Worker(worker/traffic-worker.js)의 예약 실행이 매시 정각 이 워크플로를 1회 실행 요청.
 # 아래 schedule은 Worker가 멈췄을 때를 위한 예비 (GitHub 예약 실행은 몇 시간씩 밀릴 수 있음).
 # 멈추려면: Actions 탭 → NOTAM 자동 수집 → ⋯ → Disable workflow
@@ -35,9 +35,8 @@ jobs:
         run: npm i --no-save --no-audit --no-fund --ignore-scripts web-push@3.6.7 >/dev/null
       - name: 수집 (1회)
         env:
-          LOOP_MIN: '0'
           GH_PUSH_URL: https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git
           PUSH_TARGETS: ${{ secrets.PUSH_TARGETS }}
           VAPID_PRIVATE_KEY: ${{ secrets.VAPID_PRIVATE_KEY }}
           TEST_PUSH: ${{ inputs.test_push || false }}
-        run: bash scripts/collect-loop.sh
+        run: node scripts/collect.mjs

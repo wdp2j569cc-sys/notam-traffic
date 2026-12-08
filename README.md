@@ -83,7 +83,7 @@
 | 경로 | 내용 |
 |---|---|
 | `index.html`, `app.js`, `lock.js`, `notam.js`, `nearby-core.js`, `traffic.js`, `sw.js`, `manifest.webmanifest`, `icon*`, `vendor/leaflet` | 앱 (GitHub Pages) |
-| `scripts/fetch-notams.mjs`, `collect-loop.sh`, `notify.mjs` | NOTAM 수집·푸시 알림 (Actions) |
+| `scripts/collect.mjs` → `collection-run.mjs` (`fetch-notams.mjs`, `notify.mjs`) | NOTAM 수집 1회·푸시 알림 (Actions) |
 | `scripts/fetch-aip-raw.mjs`, `parse-aip.mjs` | eAIP 항로·공역 (Actions, 매주) |
 | `worker/traffic-worker.js` | Cloudflare Worker: 매시 NOTAM 수집 실행 요청(GH_TOKEN) + 실시간 항공기 중계 |
 | `tests/` | 판정·수집·알림·항공기 시험 |
