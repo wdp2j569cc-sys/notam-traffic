@@ -14,7 +14,7 @@ const C = require('../nearby-core.js');
 globalThis.NEAR = C;
 const SECTIONS = require('../sections.js');
 
-export const VAPID_PUBLIC = 'BAD9VkAR9bCqI_1ssG26vBTq5G4qvh5gfQvUN70rpbKELZG3bid5gG3CsBB01m0A-EpKFjr7HxEpdfzb57w-xno';
+export const VAPID_PUBLIC = require('../secure-core.js').push.VAPID_PUBLIC;   // 앱과 같은 값 한 곳
 const DAY = 864e5, HORIZON = 7 * DAY;
 
 // notified.json은 공개 브랜치(notam-data)에 저장되므로 암호화 — 알린 NOTAM 목록으로 저장한 기준 위치를 짐작할 수 없게.

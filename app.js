@@ -1,7 +1,7 @@
 /* app.js — 내 주변 NOTAM 본체 (lock.js가 잠금 해제 후 불러옴) */
 'use strict';
-const APP_VER = 'v36';
-const VAPID_PUBLIC = 'BAD9VkAR9bCqI_1ssG26vBTq5G4qvh5gfQvUN70rpbKELZG3bid5gG3CsBB01m0A-EpKFjr7HxEpdfzb57w-xno';
+const APP_VER = 'v37';
+const VAPID_PUBLIC = SecureCore.push.VAPID_PUBLIC;
 const AIM_URL = 'https://aim.koca.go.kr';
 const AIP_TYPES = {
   P: { ko: '금지구역', col: '#ff1744' }, R: { ko: '제한구역', col: '#ff6d00' }, D: { ko: '위험구역', col: '#ffd600' },
@@ -12,16 +12,16 @@ const AIP_TYPES = {
 const missingEls = new Set();
 let appInitDone = false;
 const $ = id => document.getElementById(id) || (appInitDone ? null : (missingEls.add(id), document.createElement('div')));
-// 민감 항목은 lock.js의 암호화 금고(window.SECURE)로, 나머지(공개 데이터·화면 설정)는 localStorage로
+// 저장소 = lock.js가 연 금고(window.VAULT, secure-core.js): 선언된 키만, 민감 키는 암호화·나머지는 평문
+// (업데이트 직후 옛 lock.js와 섞여 열린 경우엔 예전 방식 window.SECURE.has/get/set 로 동작)
+const VAULT_COMPAT = window.VAULT || {
+  get: (k, d) => { if (window.SECURE && SECURE.has && SECURE.has(k)) return SECURE.get(k, d); try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } },
+  set: (k, v) => { if (window.SECURE && SECURE.has && SECURE.has(k)) { SECURE.set(k, v); return true; } try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch (e) { return false; } }
+};
 const store = {
-  get(k, d) {
-    if (window.SECURE && SECURE.has(k)) return SECURE.get(k, d);
-    try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch (e) { return d; }
-  },
+  get: (k, d) => VAULT_COMPAT.get(k, d),
   set(k, v) {
-    if (window.SECURE && SECURE.has(k)) { SECURE.set(k, v); return; }
-    try { localStorage.setItem(k, JSON.stringify(v)); }
-    catch (e) { if (!store.warned) { store.warned = true; setTimeout(() => toast('기기 저장 공간이 부족해 일부 데이터를 저장하지 못했습니다'), 0); } }
+    if (VAULT_COMPAT.set(k, v) === false && !store.warned) { store.warned = true; setTimeout(() => toast('기기 저장 공간이 부족해 일부 데이터를 저장하지 못했습니다'), 0); }
   }
 };
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -493,14 +493,13 @@ function shareUrl() {
   return location.origin + location.pathname + '#' + q.toString();
 }
 async function applyEncryptedHash() {
-  const m = location.hash.match(/^#e(2?)=([\w-]+)$/); // #e2= 600,000회(새 링크), #e= 200,000회(예전 링크)
-  if (!m || !window.CRYPT) return;
+  if (!SecureCore.link.detect(location.hash)) return;   // #e2= 600,000회(새 링크), #e= 200,000회(예전 링크)
   // 취소·실패해도 주소창의 링크는 남겨 둠 (새로고침하면 다시 물음)
   for (let i = 0; i < 3; i++) {
     const pw = prompt(i ? '암호가 맞지 않습니다. 다시 입력하세요' : '암호가 걸린 공유 링크입니다. 링크 암호를 입력하세요');
     if (!pw) return;
     try {
-      const q = await CRYPT.decryptString(m[2], pw, m[1] ? 2 : 1);
+      const q = await SecureCore.link.decode(location.hash, pw);
       history.replaceState(null, '', location.pathname + location.search);
       applyHash('#' + q, true); drawMap.fitted = null; syncControls(); updateModeUi(); render(); return;
     } catch (e) { /* 다시 시도 */ }
@@ -569,8 +568,7 @@ async function checkPushStatus() {
     const reg = await navigator.serviceWorker.getRegistration();
     const sub = reg && await reg.pushManager.getSubscription();
     if (!sub) { box.innerHTML = ''; return; }
-    const h = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(sub.endpoint));
-    const id = [...new Uint8Array(h)].map(b => b.toString(16).padStart(2, '0')).join('').slice(0, 16);
+    const id = await SecureCore.push.targetId(sub.endpoint);
     const me = (state.data.push.targets || []).find(t => t.id === id);
     let msg;
     if (!me) msg = '<p class="warn">⚠︎ 이 기기 알림은 켜져 있지만 GitHub의 PUSH_TARGETS에 등록되지 않았습니다. 아래 등록 정보를 다시 넣어 주세요.</p>';
@@ -1153,7 +1151,7 @@ function renderLockBox() {
     if (n !== n2) { $('pwMsg').innerHTML = '<span class="warn">새 암호가 서로 다릅니다</span>'; return; }
     $('pwChange').disabled = true; $('pwMsg').textContent = '바꾸는 중…';
     try { await SECURE.changePassword(o, n); $('pwMsg').textContent = '✅ 암호를 바꿨습니다.'; ['pwOld', 'pwNew', 'pwNew2'].forEach(id => $(id).value = ''); }
-    catch (e) { $('pwMsg').innerHTML = '<span class="warn">현재 암호가 맞지 않습니다.</span>'; }
+    catch (e) { $('pwMsg').innerHTML = `<span class="warn">${e.code === 'WRONG_PASSWORD' ? '현재 암호가 맞지 않습니다.' : esc(e.message)}</span>`; }
     $('pwChange').disabled = false;
   };
 }
@@ -1166,7 +1164,7 @@ $('shareBtn').onclick = async () => {
     const ck = CRYPT.pwCheck(pw);
     if (!ck.ok) { alert(ck.msg); return; }
     const q = url.split('#')[1];
-    url = url.split('#')[0] + '#e2=' + await CRYPT.encryptString(q, pw, 2);
+    url = url.split('#')[0] + await SecureCore.link.encode(q, pw);
   }
   try {
     if (navigator.share) await navigator.share({ title: 'NOTAM 조회 조건', url });

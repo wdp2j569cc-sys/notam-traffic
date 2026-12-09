@@ -1,59 +1,14 @@
-/* lock.js — 앱 잠금 + 기기 저장 데이터 암호화
- * - 민감 항목(기준·시험장, 위치, 체크, 조건, 붙여넣은 원문)은 암호에서 유도한 키로 AES-256-GCM 암호화해 보관
- * - 키 유도: PBKDF2-SHA256 600,000회, 16바이트 솔트. 키는 메모리에만 있고 저장하지 않음
- * - 잠금 해제 후 app.js를 불러옴. window.SECURE 로 동기식 get/set 제공(저장은 비동기 암호화)
+/* lock.js — 잠금 화면(설정·해제·암호 강화 권유·자동 잠금·가림막) — 화면만
+ * 암호화 금고·저장 키 선언·공유 링크는 secure-core.js. 잠금 해제 후 window.VAULT(저장소)와 window.SECURE(잠금 조작)를 두고 app.js를 불러옴
  */
-(function () {
+function lockMain() {
   'use strict';
-  const VAULT = 'nn_vault';
-  const SETTINGS = 'nn_lockcfg';          // {autoMin} — 민감하지 않은 설정
-  const FAIL = 'nn_lockfail';              // {n, until} — 연속 실패 지연
-  const ITER = 600000;
-  const SENSITIVE = ['nn_pos', 'nn_mode', 'nn_ref', 'nn_saved2', 'nn_saved', 'nn_point', 'nn_checks', 'nn_paste',
-    'nn_altLo', 'nn_altHi', 'nn_terrain', 'nn_win', 'nn_radius', 'nn_unchk'];
-  const enc = new TextEncoder(), dec = new TextDecoder();
-  // 큰 데이터도 되게 나눠서 변환 (한 번에 펼치면 Safari에서 인자 개수 한도(약 65,536)를 넘어 저장이 멈춤)
-  const b64 = u8 => { let s = ''; for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000)); return btoa(s); };
-  const unb64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+  const S = window.SecureCore;
+  const LS = window.localStorage;
+  const pub = S ? S.publicStore(LS) : null; // 잠금 해제 전에도 쓰는 평문 설정(nn_lockcfg·nn_lockfail)
+  const pwCheck = S ? S.pw.rate : () => ({ ok: false, level: 0, label: '', msg: '' });
   const $ = id => document.getElementById(id);
 
-  // ───────── 암호화 기본 기능 (공유 링크에서도 사용) ─────────
-  async function deriveKey(pw, salt, iter) {
-    const base = await crypto.subtle.importKey('raw', enc.encode(pw), 'PBKDF2', false, ['deriveKey']);
-    return crypto.subtle.deriveKey({ name: 'PBKDF2', salt, iterations: iter, hash: 'SHA-256' }, base,
-      { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
-  }
-  async function sealWithKey(key, text) {
-    const iv = crypto.getRandomValues(new Uint8Array(12));
-    const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, enc.encode(text)));
-    return { iv: b64(iv), ct: b64(ct) };
-  }
-  async function openWithKey(key, box) {
-    const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(box.iv) }, key, unb64(box.ct));
-    return dec.decode(pt);
-  }
-  /**
-   * 암호 강도: 길이·문자 종류로 추정한 세기(bits). 10자 이상 + 45bits 이상이어야 사용 가능.
-   * 같은 글자 반복·연속 숫자/자판 배열·흔한 단어는 크게 깎음
-   */
-  const WEAK = /^(.)\1+$|0123|1234|2345|3456|4567|5678|6789|7890|9876|8765|7654|6543|5432|4321|qwer|wert|asdf|zxcv|pass|word|admin|love|abcd|1q2w|q1w2|notam/i;
-  function pwCheck(pw) {
-    pw = String(pw || '');
-    const L = [...pw].length;
-    let pool = 0;
-    if (/[a-z]/.test(pw)) pool += 26;
-    if (/[A-Z]/.test(pw)) pool += 26;
-    if (/\d/.test(pw)) pool += 10;
-    if (/[^a-zA-Z0-9\uac00-\ud7a3]/.test(pw)) pool += 33;
-    if (/[\uac00-\ud7a3]/.test(pw)) pool += 2350;
-    let bits = L * Math.log2(Math.max(pool, 1));
-    if (WEAK.test(pw)) bits *= 0.5;
-    if (new Set(pw).size <= L / 3) bits *= 0.6; // 같은 글자가 많음
-    const label = bits < 45 ? '약함' : bits < 60 ? '보통' : bits < 80 ? '강함' : '매우 강함';
-    const ok = L >= 10 && bits >= 45;
-    const msg = L < 10 ? `10자 이상으로 정해 주세요 (지금 ${L}자)` : bits < 45 ? '너무 단순합니다. 영문 대·소문자, 숫자, 기호를 섞어 주세요' : '';
-    return { ok, bits: Math.round(bits), label, msg, level: bits < 45 ? 0 : bits < 60 ? 1 : bits < 80 ? 2 : 3 };
-  }
   /** 입력칸 아래 강도 표시 */
   function meterHtml(id) { return `<div id="${id}" class="pwm"><i></i><span></span></div>`; }
   function bindMeter(input, meter) {
@@ -65,95 +20,19 @@
     };
     input.addEventListener('input', upd); upd();
   }
+  window.CRYPT = { pwCheck, meterHtml, bindMeter };
 
-  /** 암호로 문자열 암호화 → URL에 넣기 좋은 base64url 한 줄 (솔트16|IV12|암호문) — 공유 링크용. v2: 600,000회 (v1 링크는 200,000회) */
-  const LINK_ITER = { 1: 200000, 2: 600000 };
-  async function encryptString(text, pw, ver = 2) {
-    const salt = crypto.getRandomValues(new Uint8Array(16)), iv = crypto.getRandomValues(new Uint8Array(12));
-    const key = await deriveKey(pw, salt, LINK_ITER[ver]);
-    const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, enc.encode(text)));
-    const all = new Uint8Array(28 + ct.length); all.set(salt); all.set(iv, 16); all.set(ct, 28);
-    return b64(all).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-  }
-  async function decryptString(s, pw, ver = 2) {
-    const all = unb64(s.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((s.length + 3) % 4));
-    const key = await deriveKey(pw, all.slice(0, 16), LINK_ITER[ver] || LINK_ITER[2]);
-    return dec.decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: all.slice(16, 28) }, key, all.slice(28)));
-  }
-  window.CRYPT = { encryptString, decryptString, pwCheck, meterHtml, bindMeter };
-
-  // ───────── 금고 ─────────
-  const readJSON = (k, d) => { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } };
-  // cur = {key, salt}: 키와 솔트는 항상 한 쌍으로 바꿈 (암호 변경 중 저장돼도 어긋나지 않게)
-  let cur = null, data = {}, saveTimer = null, dirty = false, chain = Promise.resolve(), warned = false, saveErr = null;
-
-  /** 저장은 하나씩 순서대로 (늦게 끝난 옛 저장이 새 저장을 덮지 않게) */
-  function persist() {
-    clearTimeout(saveTimer); saveTimer = null;
-    chain = chain.then(async () => {
-      if (!cur || !dirty) return;
-      dirty = false; saveErr = null;
-      try {
-        const { key, salt } = cur;
-        const box = await sealWithKey(key, JSON.stringify(data));
-        localStorage.setItem(VAULT, JSON.stringify({ v: 1, iter: ITER, salt: b64(salt), iv: box.iv, ct: box.ct }));
-      } catch (e) {
-        dirty = true; saveErr = e;
-        console.error('vault save', e);
-        if (!warned) { warned = true; alert('⚠︎ 암호화 저장에 실패했습니다. 이번에 바꾼 내용이 다음 실행 때 남지 않을 수 있습니다.\n(' + e.message + ')\n붙여넣은 원문이 매우 크면 지워 주세요.'); }
-      }
-    });
-    return chain;
-  }
-  function schedule() { dirty = true; clearTimeout(saveTimer); saveTimer = setTimeout(persist, 100); }
-
-  /** 평문으로 남아 있던 민감 항목을 금고로 옮기고 평문 삭제 */
-  function migratePlain() {
-    let moved = 0;
-    for (const k of SENSITIVE) {
-      const v = localStorage.getItem(k);
-      if (v == null) continue;
-      if (!(k in data)) { try { data[k] = JSON.parse(v); } catch (e) { data[k] = v; } }
-      localStorage.removeItem(k); moved++;
-    }
-    return moved;
-  }
-
-  async function createVault(pw) {
-    const salt = crypto.getRandomValues(new Uint8Array(16));
-    cur = { key: await deriveKey(pw, salt, ITER), salt };
-    data = {};
-    migratePlain();
-    dirty = true; await persist();
-  }
-  async function unlockVault(pw) {
-    const v = readJSON(VAULT, null);
-    const salt = unb64(v.salt);
-    const k = await deriveKey(pw, salt, v.iter || ITER);
-    const txt = await openWithKey(k, v);   // 암호가 틀리면 여기서 예외
-    data = JSON.parse(txt);
-    cur = { key: k, salt };
-    // 예전 반복 횟수로 만든 금고면 현재 값으로 다시 암호화
-    if ((v.iter || ITER) !== ITER) { cur = { key: await deriveKey(pw, salt, ITER), salt }; dirty = true; }
-    if (migratePlain()) dirty = true;
-    if (dirty) await persist();
-  }
-  async function changePassword(oldPw, newPw) {
-    const v = readJSON(VAULT, null);
-    const k = await deriveKey(oldPw, unb64(v.salt), v.iter || ITER);
-    await openWithKey(k, v); // 현재 암호 확인
-    const salt = crypto.getRandomValues(new Uint8Array(16));
-    const key = await deriveKey(newPw, salt, ITER);
-    await chain;                 // 진행 중 저장이 끝난 뒤
-    const prev = cur;
-    cur = { key, salt };         // 키·솔트를 한 번에 교체
-    dirty = true; await persist();
-    if (saveErr) { cur = prev; dirty = true; throw new Error('새 암호로 저장하지 못해 기존 암호를 유지합니다 (' + saveErr.message + ')'); }
-  }
-  function wipe() {
-    localStorage.removeItem(VAULT); localStorage.removeItem(FAIL);
-    SENSITIVE.forEach(k => localStorage.removeItem(k));
-  }
+  // ───────── 금고 (암호화·저장 순서·암호 변경 롤백은 secure-core.js) ─────────
+  let vault = null, warned = false;
+  const opts = { onSaveError: e => {
+    console.error('vault save', e);
+    if (!warned) { warned = true; alert('⚠︎ 암호화 저장에 실패했습니다. 이번에 바꾼 내용이 다음 실행 때 남지 않을 수 있습니다.\n(' + e.message + ')\n붙여넣은 원문이 매우 크면 지워 주세요.'); }
+  } };
+  const persist = () => (vault ? vault.flush() : Promise.resolve());
+  async function createVault(pw) { vault = await S.create(LS, pw, opts); }
+  async function unlockVault(pw) { vault = await S.unlock(LS, pw, opts); }
+  async function changePassword(o, n) { await vault.changePassword(o, n); }
+  const wipe = () => S.wipe(LS);
 
   // ───────── 잠금 화면 ─────────
   const css = `
@@ -181,10 +60,10 @@
     const first = el.querySelector('input'); if (first) setTimeout(() => first.focus(), 50);
     return el;
   }
-  const failState = () => readJSON(FAIL, { n: 0, until: 0 });
+  const failState = () => pub.get('nn_lockfail', { n: 0, until: 0 });
 
   function showSetup() {
-    const hadPlain = SENSITIVE.some(k => localStorage.getItem(k) != null);
+    const hadPlain = S.SENSITIVE.some(k => LS.getItem(k) != null);
     const el = screen(`<h2>🔒 앱 암호 설정</h2>
       <p>저장한 기준·시험장, 위치 기록, 확인 체크, 조회 조건을 이 암호로 암호화해 이 기기에만 보관합니다.${hadPlain ? ' 기존에 저장된 정보도 암호화로 옮깁니다.' : ''}<br><b style="color:#f5c451">암호를 잊으면 저장 정보를 복구할 수 없습니다.</b></p>
       <form id="lf"><input type="password" id="p1" autocomplete="new-password" placeholder="새 암호 (10자 이상)">
@@ -220,12 +99,13 @@
       try {
         const pw = $('p1').value;
         await unlockVault(pw);
-        localStorage.removeItem(FAIL);
+        pub.remove('nn_lockfail');
         if (!pwCheck(pw).ok) showUpgrade(pw); else start();
       } catch (err) {
+        if (err.code === 'CORRUPT') { $('lb').textContent = '잠금 해제'; $('lb').disabled = false; $('le').textContent = '저장된 금고가 손상되어 열 수 없습니다. 아래 초기화로 다시 시작하세요.'; return; }
         const f = failState(); f.n++;
         f.until = f.n >= 3 ? Date.now() + Math.min(300, 5 * 2 ** (f.n - 3)) * 1000 : 0; // 3회부터 5초, 10초, 20초 … 최대 5분
-        localStorage.setItem(FAIL, JSON.stringify(f));
+        pub.set('nn_lockfail', f);
         $('lb').textContent = '잠금 해제'; $('p1').value = '';
         $('le').textContent = '암호가 맞지 않습니다.'; tick();
       }
@@ -261,17 +141,14 @@
 
   // ───────── 잠금 해제 후 ─────────
   let hiddenAt = 0;
-  function lockNow() { persist().finally(() => location.reload()); }
+  function lockNow() { (vault ? vault.close() : Promise.resolve()).finally(() => location.reload()); }
   function start() {
+    window.VAULT = vault;                  // app.js의 저장소 (선언된 키만, 민감 키는 암호화)
     window.SECURE = {
-      keys: SENSITIVE.slice(),
-      has: k => SENSITIVE.includes(k),
-      get: (k, d) => (k in data ? data[k] : d),
-      set: (k, v) => { data[k] = v; schedule(); },
       lock: lockNow,
       changePassword: async (o, n) => { await changePassword(o, n); },
-      getAutoMin: () => readJSON(SETTINGS, { autoMin: 5 }).autoMin,
-      setAutoMin: m => localStorage.setItem(SETTINGS, JSON.stringify({ autoMin: m })),
+      getAutoMin: () => pub.get('nn_lockcfg', { autoMin: 5 }).autoMin,
+      setAutoMin: m => pub.set('nn_lockcfg', { autoMin: m }),
       flush: persist
     };
     const el = $('lock'); if (el) el.remove();
@@ -308,5 +185,13 @@
     screen('<h2>⚠︎ 암호화를 쓸 수 없는 환경</h2><p>HTTPS 주소(https://…github.io)로 열어 주세요.</p>');
     return;
   }
-  if (readJSON(VAULT, null)) showUnlock(); else showSetup();
-})();
+  if (S.status(LS) === 'locked') showUnlock(); else showSetup();
+}
+// 업데이트 직후 옛 index.html(보안 모듈 태그 없음)과 새 lock.js가 섞여 열려도 동작하게: 없으면 직접 불러온 뒤 시작
+if (window.SecureCore) lockMain();
+else {
+  const s = document.createElement('script'); s.src = 'secure-core.js';
+  s.onload = lockMain;
+  s.onerror = () => { document.body.insertAdjacentHTML('beforeend', '<p style="padding:20px">⚠︎ 보안 모듈(secure-core.js)을 받지 못했습니다. 통신 상태를 확인한 뒤 다시 열어 주세요.</p>'); };
+  document.head.appendChild(s);
+}
