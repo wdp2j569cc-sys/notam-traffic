@@ -1,6 +1,6 @@
 /* app.js — 내 주변 NOTAM 본체 (lock.js가 잠금 해제 후 불러옴) */
 'use strict';
-const APP_VER = 'v32';
+const APP_VER = 'v33';
 const VAPID_PUBLIC = 'BAD9VkAR9bCqI_1ssG26vBTq5G4qvh5gfQvUN70rpbKELZG3bid5gG3CsBB01m0A-EpKFjr7HxEpdfzb57w-xno';
 const AIM_URL = 'https://aim.koca.go.kr';
 const AIP_TYPES = {
@@ -30,14 +30,14 @@ function dataUrl() {
   // ?data= 는 같은 사이트 안의 상대 경로만 허용 (다른 출처의 가짜 목록으로 바꿔치기 방지)
   const custom = new URLSearchParams(location.search).get('data');
   if (custom && /^[\w./-]+$/.test(custom) && !custom.includes('..') && !custom.startsWith('/')) return custom;
-  // GitHub Pages면 GitHub Actions 수집본(raw), 그 밖(Cloudflare 등)은 중계 서버, 둘 다 아니면 설정 필요(null)
+  // GitHub Pages면 GitHub Actions 수집본(notam-data 브랜치 raw), 로컬 시험이면 같은 폴더, 그 밖은 없음(null)
   const h = location.hostname, seg = location.pathname.split('/').filter(Boolean)[0];
   if (h.endsWith('.github.io') && seg) return `https://raw.githubusercontent.com/${h.split('.')[0]}/${seg}/notam-data/notams.json`;
-  if (state.relayUrl) return state.relayUrl.replace(/\/$/, '') + '/notams.json';
   if (/^(localhost|127\.0\.0\.1)$/.test(h)) return 'notams.json';
   return null;
 }
 const onGitHubPages = () => location.hostname.endsWith('.github.io');
+const PAGES_URL = 'https://wdp2j569cc-sys.github.io/notam-traffic/';
 
 // ───────── 상태 ─────────
 const state = {
@@ -227,8 +227,9 @@ function render() {
   const list = allNotams();
   if (!list.length && !dataUrl()) {
     drawMap([]); $('summary').textContent = '';
-    $('fresh').className = 'lv1'; $('fresh').innerHTML = relaySetupCard(); bindRelaySetup();
-    $('list').innerHTML = '<div class="empty">위에 중계 서버 주소를 넣으면 NOTAM을 받아 옵니다.</div>'; hideSections(); return;
+    $('fresh').className = 'lv1';
+    $('fresh').innerHTML = `자동 수집 NOTAM은 GitHub Pages 주소(<a href="${PAGES_URL}">${PAGES_URL}</a>)로 연 앱에서 받습니다.`;
+    $('list').innerHTML = '<div class="empty">아래 「NOTAM 원문 직접 붙여넣기」로 NOTAM을 넣을 수 있습니다.</div>'; hideSections(); return;
   }
   if (!list.length) {
     drawMap([]); $('summary').textContent = '';
@@ -261,23 +262,6 @@ function render() {
   renderGone(base, gone);
   drawMap(main.map((x, i) => ({ x, key: 'm' + i })));
   $('baseBtn').textContent = newCnt ? `✔ 지금까지 확인 (NEW ${newCnt})` : '✔ 지금까지 확인';
-}
-/** 처음 실행: 중계 서버 주소 입력 카드 */
-function relaySetupCard() {
-  return `<div><div class="cat">📡 중계 서버 주소를 넣어 주세요</div>
-    <div class="meta" style="margin:8px 0">이 앱은 Cloudflare 중계 서버에서 NOTAM과 실시간 항공기를 받습니다. Worker를 만든 뒤 나온 주소(<code>https://notam-relay.○○.workers.dev</code>)를 붙여넣으세요.</div>
-    <div class="row"><input id="relaySetup" class="grow" placeholder="https://notam-relay.○○.workers.dev" autocapitalize="off" autocorrect="off"><button id="relaySetupGo" class="main">저장</button></div>
-    <div class="small" id="relaySetupMsg" style="margin-top:6px"></div></div>`;
-}
-function bindRelaySetup() {
-  const go = document.getElementById('relaySetupGo'); if (!go) return;
-  go.onclick = () => {
-    const u = document.getElementById('relaySetup').value.trim().replace(/\/$/, '');
-    if (!/^https:\/\/[\w.-]+(\/[\w./-]*)?$/.test(u)) { document.getElementById('relaySetupMsg').innerHTML = '<span class="warn">https://로 시작하는 주소를 넣어 주세요</span>'; return; }
-    state.relayUrl = u; store.set('nn_relayUrl', u); $('relayUrl').value = u; traf.blocked.clear();
-    document.getElementById('relaySetupMsg').textContent = '확인 중…';
-    loadData(true); if (state.trafficOn) pollTraffic();
-  };
 }
 function section(id, arr, title, p) {
   $(id + 'Box').hidden = !arr.length;
@@ -575,7 +559,7 @@ function printBrief() {
 function renderPush() {
   const standalone = navigator.standalone || matchMedia('(display-mode: standalone)').matches;
   if (!onGitHubPages()) {
-    $('pushTxt').innerHTML = '<p>새 NOTAM 푸시 알림은 Cloudflare 이전 후 <b>다음 단계에서 다시 켤 예정</b>입니다. 그동안은 앱을 열어 🆕·NEW 표시로 새 NOTAM을 확인하세요.</p>';
+    $('pushTxt').innerHTML = `<p>새 NOTAM 푸시 알림은 GitHub Pages 주소(<a href="${PAGES_URL}">${PAGES_URL}</a>)로 연 앱에서만 쓸 수 있습니다.</p>`;
     return;
   }
   let h = `<p>저장한 기준(★ 지점·구역·경로) 근처에 <b>새 NOTAM이 나오면</b> 아이폰 알림을 받습니다. 자동 수집 때마다(약 1시간) 비교해 보냅니다.</p>`;
@@ -1040,9 +1024,9 @@ async function loadData(manual) {
   const before = state.data ? state.data.updated : null;
   try {
     const u = dataUrl();
-    if (!u) throw new Error('중계 서버 주소 필요');
+    if (!u) throw new Error('데이터 주소 없음 — GitHub Pages 주소로 열어 주세요');
     const r = await fetch(u + (u.includes('?') ? '&' : '?') + 't=' + Math.floor(Date.now() / 60000), { cache: 'no-store' });
-    if (!r.ok) throw new Error(r.status === 503 ? '중계 서버가 아직 수집 전' : r.status === 403 ? '중계 서버가 이 앱 주소를 허용하지 않음' : r.status === 404 ? '데이터 없음' : 'HTTP ' + r.status);
+    if (!r.ok) throw new Error(r.status === 404 ? '데이터 없음' : 'HTTP ' + r.status);
     const d = await r.json();
     // 비었거나 수집 시각이 이상한 파일은 받지 않고 기존 데이터를 유지
     if (!Array.isArray(d.notams) || !d.notams.length || !isFinite(new Date(d.updated).getTime())) throw new Error('데이터 파일 오류');
