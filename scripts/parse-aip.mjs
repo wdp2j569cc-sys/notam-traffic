@@ -1,8 +1,7 @@
 // eAIP(AIM Korea) HTML → 항로·공역 데이터(aip.json)
-// 사용: node scripts/parse-aip.mjs <rawDir> <out.json> [package]
+// 실행은 scripts/aip-update.mjs(runAipUpdate)가 맡는다. 이 파일은 순수 해석 함수만.
 // 대상: ENR 3.1(재래식 항로), 3.3(RNAV 항로), 5.1(P/R/D), 5.2(MOA), 5.3(CATA), 5.5(UA), 2.1(TMA)
 // 개정으로 삭제 표시(AmdtDeleted)된 행·문구는 제외한다.
-import { readFileSync, writeFileSync, existsSync } from 'node:fs';
 
 // ───────── HTML 보조 ─────────
 const VOID = new Set(['br', 'img', 'hr', 'meta', 'link', 'input', 'col', 'area', 'base', 'wbr', 'source']);
@@ -287,46 +286,30 @@ export function parseTma(html) {
   return out;
 }
 
-// ───────── 실행 ─────────
-if (import.meta.url === `file://${process.argv[1]}`) {
-  const [dir, outFile, pkg, prevFile, effective] = process.argv.slice(2);
-  const rd = f => existsSync(`${dir}/${f}`) ? readFileSync(`${dir}/${f}`, 'utf8') : '';
-  const routes = [...parseRoutes(rd('KR-ENR-3.1.html'), 'conv'), ...parseRoutes(rd('KR-ENR-3.3.html'), 'rnav')];
-  const airspaces = [
-    ...parseEnr5(rd('KR-ENR-5.1.html'), 'ENR 5.1'), ...parseEnr5(rd('KR-ENR-5.2.html'), 'ENR 5.2'),
-    ...parseEnr5(rd('KR-ENR-5.3.html'), 'ENR 5.3'), ...parseEnr5(rd('KR-ENR-5.5.html'), 'ENR 5.5'),
-    ...parseTma(rd('KR-ENR-2.1.html'))
+// ───────── 장 묶음 → 항로·공역 ─────────
+/** 이 해석기가 쓰는 장(ENR). 앞의 다섯은 필수 */
+export const REQUIRED = ['2.1', '3.1', '3.3', '5.1', '5.2'];
+export const SECTIONS = [...REQUIRED, '5.3', '5.5'];
+
+/** chapters: { '3.1': html|null, ... } → { routes, airspaces } (JSON 저장 가능한 형태) */
+export function assembleAip(chapters) {
+  const rd = s => chapters[s] || '';
+  const routes = [...parseRoutes(rd('3.1'), 'conv'), ...parseRoutes(rd('3.3'), 'rnav')];
+  const all = [
+    ...parseEnr5(rd('5.1'), 'ENR 5.1'), ...parseEnr5(rd('5.2'), 'ENR 5.2'),
+    ...parseEnr5(rd('5.3'), 'ENR 5.3'), ...parseEnr5(rd('5.5'), 'ENR 5.5'),
+    ...parseTma(rd('2.1'))
   ];
   // 같은 식별자가 다른 표에 다시 나오면(상세 표 등) 처음 것만 사용
-  const seenId = new Set();
-  for (let i = airspaces.length - 1; i >= 0; i--) airspaces[i]._i = i;
-  const uniq = airspaces.filter(a => { const k = a.type + '|' + a.id; if (seenId.has(k)) return false; seenId.add(k); return true; });
-  airspaces.length = 0; uniq.forEach(a => { delete a._i; airspaces.push(a); });
+  const seen = new Set();
+  const uniq = all.filter(a => { const k = a.type + '|' + a.id; if (seen.has(k)) return false; seen.add(k); return true; });
   const fin = v => v && v.ft === Infinity ? Object.assign({}, v, { ft: null, unl: true }) : v; // JSON에 Infinity 불가
-  const data = {
-    package: pkg || null, generated: new Date().toISOString(), source: 'AIM Korea eAIP (aim.koca.go.kr)',
-    routes, airspaces: airspaces.map(a => Object.assign({}, a, { upper: fin(a.upper), lower: fin(a.lower) }))
-  };
-  const counts = {};
-  airspaces.forEach(a => counts[a.type] = (counts[a.type] || 0) + 1);
-  // 검사 1: 유형별 최소 개수 (한 장이 통째로 빠지거나 형식이 바뀐 경우)
-  const MIN = { ROUTE: 40, P: 3, R: 30, D: 30, MOA: 30, TMA: 20 };
-  counts.ROUTE = routes.length;
-  const low = Object.entries(MIN).filter(([k, v]) => (counts[k] || 0) < v).map(([k, v]) => `${k} ${counts[k] || 0}<${v}`);
-  // 검사 2: 직전 데이터 대비 유형별 25% 넘게 줄면 실패
-  let drop = [];
-  if (prevFile && existsSync(prevFile)) {
-    try {
-      const prev = JSON.parse(readFileSync(prevFile, 'utf8')), pc = { ROUTE: (prev.routes || []).length };
-      (prev.airspaces || []).forEach(a => pc[a.type] = (pc[a.type] || 0) + 1);
-      drop = Object.keys(pc).filter(k => pc[k] >= 4 && (counts[k] || 0) < pc[k] * 0.75).map(k => `${k} ${pc[k]}→${counts[k] || 0}`);
-    } catch (e) { /* 직전 파일 없음 */ }
-  }
-  if (low.length || drop.length) {
-    console.error(`해석 결과 이상 — 기존 데이터 유지. 부족: ${low.join(', ') || '-'} / 급감: ${drop.join(', ') || '-'}`);
-    process.exit(1);
-  }
-  data.effective = effective || null;
-  writeFileSync(outFile, JSON.stringify(data));
-  console.log(`항로 ${routes.length}개 (구간 ${routes.reduce((a, r) => a + r.segs.length, 0)}), 공역 ${airspaces.length}개 ${JSON.stringify(counts)}, 근사 경계 ${airspaces.filter(a => a.approx).length}개`);
+  return { routes, airspaces: uniq.map(a => Object.assign({}, a, { upper: fin(a.upper), lower: fin(a.lower) })) };
+}
+
+/** 유형별 개수 (항로는 ROUTE) */
+export function countsOf(d) {
+  const c = { ROUTE: (d.routes || []).length };
+  (d.airspaces || []).forEach(a => c[a.type] = (c[a.type] || 0) + 1);
+  return c;
 }

@@ -33,7 +33,7 @@
 **항로·고정 공역 (eAIP)**
 - 지도 오른쪽 위 레이어 버튼: 항로(ENR 3.1·3.3), P/R/D(ENR 5.1), MOA(5.2), CATA(5.3), UA(5.5), TMA(2.1) 켜고 끄기
 - 기준(지점·구역·경로) ±NM 안의 항로·공역 목록: 거리, 겹침/통과, 시험 고도와의 고도 겹침(항로는 MEA~상한)
-- `.github/workflows/aip-update.yml` 이 매주 AIM Korea eAIP 현행본을 받아 `aip-data` 브랜치 `aip.json` 으로 갱신
+- `.github/workflows/aip-update.yml` 이 매주 `scripts/aip-update.mjs`(1회 실행)로 AIM Korea eAIP 현행본을 받아 `aip-data` 브랜치 `aip.json` 으로 갱신. 같은 패키지·같은 내용이면 저장하지 않음(앱의 "데이터 생성" 시각은 마지막으로 내용이 바뀐 때)
 - 해안선·분계선·호(arc)로 정의된 경계는 직선 근사(점선 표시). CTR·ATZ 등 AD 2 공역은 미포함
 
 ## 동작 방식
@@ -84,7 +84,7 @@
 |---|---|
 | `index.html`, `app.js`, `lock.js`, `notam.js`, `nearby-core.js`, `traffic.js`, `sw.js`, `manifest.webmanifest`, `icon*`, `vendor/leaflet` | 앱 (GitHub Pages) |
 | `scripts/collect.mjs` → `collection-run.mjs` (`fetch-notams.mjs`, `notify.mjs`) | NOTAM 수집 1회·푸시 알림 (Actions) |
-| `scripts/fetch-aip-raw.mjs`, `parse-aip.mjs` | eAIP 항로·공역 (Actions, 매주) |
+| `scripts/aip-update.mjs` → `aip-run.mjs` (`parse-aip.mjs`, `git-store.mjs`) | eAIP 항로·공역 갱신 1회 (Actions, 매주). `fetch-aip-raw.mjs`는 원문 HTML 저장용 개발 도구 |
 | `worker/traffic-worker.js` | Cloudflare Worker: 매시 NOTAM 수집 실행 요청(GH_TOKEN) + 실시간 항공기 중계 |
 | `tests/` | 판정·수집·알림·항공기 시험 |
 | 브랜치 `notam-data` / `aip-data` | 자동 수집 결과 (앱이 읽음) |

@@ -167,5 +167,12 @@ test('git 저장소 어댑터: 없으면 null, 저장 후 다시 읽기', async 
     assert.deepEqual(await s.load(), { notamsJson: '{"count":2}', notifiedJson: null });
     const bad = gitBranchStore({ remote: dir + '/nope.git', pushUrl: bare, wait: async () => {} });
     await assert.rejects(bad.load());
+    // 같은 어댑터로 aip-data: 파일 목록만 다르고 notam-data와 서로 간섭하지 않음
+    const aip = gitBranchStore({ pushUrl: bare, branch: 'aip-data', files: { aipJson: 'aip.json' }, message: 'eAIP', wait: async () => {} });
+    assert.equal(await aip.load(), null);
+    await aip.save({ aipJson: '{"routes":[]}' });
+    assert.deepEqual(await aip.load(), { aipJson: '{"routes":[]}' });
+    assert.deepEqual(await s.load(), { notamsJson: '{"count":2}', notifiedJson: null });
+    assert.match(execFileSync('git', ['--git-dir', bare, 'log', '-1', '--format=%s', 'aip-data'], { encoding: 'utf8' }), /^eAIP /);
   } finally { process.chdir(cwd); }
 });

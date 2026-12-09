@@ -142,15 +142,7 @@ test('알림: 구독 식별자는 주소 해시 16자리', () => {
   assert.match(P.targetId(target), /^[0-9a-f]{16}$/);
 });
 
-// ───────── eAIP 검사(I1) ─────────
-test('eAIP: 필수 장이 빠지면 해석 실패(기존 데이터 유지)', () => {
-  const dir = mkdtempSync(tmpdir() + '/aip-');
-  writeFileSync(dir + '/KR-ENR-3.1.html', '<table></table>');
-  let code = 0;
-  try { execFileSync('node', [new URL('../scripts/parse-aip.mjs', import.meta.url).pathname, dir, dir + '/out.json', 'X'], { stdio: 'pipe' }); }
-  catch (e) { code = e.status; }
-  assert.equal(code, 1);
-});
+// eAIP 검사(I1)는 tests/aip-run.test.mjs 로 이동
 
 // ───────── 항로 상세(ENR 3.1/3.3) ─────────
 test('항로 구간: 고도·MEA·방향별 순항고도·측방한계·비고 해석', async () => {

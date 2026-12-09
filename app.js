@@ -1,6 +1,6 @@
 /* app.js — 내 주변 NOTAM 본체 (lock.js가 잠금 해제 후 불러옴) */
 'use strict';
-const APP_VER = 'v33';
+const APP_VER = 'v34';
 const VAPID_PUBLIC = 'BAD9VkAR9bCqI_1ssG26vBTq5G4qvh5gfQvUN70rpbKELZG3bid5gG3CsBB01m0A-EpKFjr7HxEpdfzb57w-xno';
 const AIM_URL = 'https://aim.koca.go.kr';
 const AIP_TYPES = {
@@ -846,7 +846,7 @@ function renderAip(ref, af) {
   const genMs = new Date(state.aip.generated).getTime();
   const effMs = state.aip.effective ? Date.parse(state.aip.effective) : genMs, ageD = (Date.now() - effMs) / 864e5;
   const old = !isFinite(ageD) || ageD > 35;
-  const meta = `<div class="small" style="padding:4px 2px">${old ? '<span class="warn">⚠︎ </span>' : ''}eAIP ${esc(state.aip.package || '?')}${state.aip.effective ? ` (발효 ${esc(state.aip.effective)})` : ''} · 갱신 ${isFinite(genMs) ? ago(state.aip.generated) : '?'}` +
+  const meta = `<div class="small" style="padding:4px 2px">${old ? '<span class="warn">⚠︎ </span>' : ''}eAIP ${esc(state.aip.package || '?')}${state.aip.effective ? ` (발효 ${esc(state.aip.effective)})` : ''} · 데이터 생성 ${isFinite(genMs) ? ago(state.aip.generated) : '?'}` +
     (old ? ' — <span class="warn">새 AIRAC 개정이 나왔을 수 있습니다. 최신 AIP 개정을 직접 확인하고 앱 파일을 갱신하세요.</span>' : '') + (state.aipErr ? ` · <span class="warn">최신본 받기 실패(${esc(state.aipErr)})</span>` : '') + '</div>';
   $('aipSum').innerHTML = t + (old ? ' <span class="warn">⚠︎</span>' : ''); $('aipTitle').innerHTML = t;
   if (!list.length) { $('aipList').innerHTML = meta + '<div class="small" style="padding:6px 2px">기준 범위 안에 항로·고정 공역이 없습니다.</div>'; return; }
