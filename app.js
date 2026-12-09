@@ -1,6 +1,6 @@
 /* app.js — 내 주변 NOTAM 본체 (lock.js가 잠금 해제 후 불러옴) */
 'use strict';
-const APP_VER = 'v35';
+const APP_VER = 'v36';
 const VAPID_PUBLIC = 'BAD9VkAR9bCqI_1ssG26vBTq5G4qvh5gfQvUN70rpbKELZG3bid5gG3CsBB01m0A-EpKFjr7HxEpdfzb57w-xno';
 const AIM_URL = 'https://aim.koca.go.kr';
 const AIP_TYPES = {
@@ -26,16 +26,12 @@ const store = {
 };
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 
-function dataUrl() {
-  // ?data= 는 같은 사이트 안의 상대 경로만 허용 (다른 출처의 가짜 목록으로 바꿔치기 방지)
-  const custom = new URLSearchParams(location.search).get('data');
-  if (custom && /^[\w./-]+$/.test(custom) && !custom.includes('..') && !custom.startsWith('/')) return custom;
-  // GitHub Pages면 GitHub Actions 수집본(notam-data 브랜치 raw), 로컬 시험이면 같은 폴더, 그 밖은 없음(null)
-  const h = location.hostname, seg = location.pathname.split('/').filter(Boolean)[0];
-  if (h.endsWith('.github.io') && seg) return `https://raw.githubusercontent.com/${h.split('.')[0]}/${seg}/notam-data/notams.json`;
-  if (/^(localhost|127\.0\.0\.1)$/.test(h)) return 'notams.json';
-  return null;
-}
+// 데이터 받기·검사·신선도는 feed.js. 여기서는 오류 코드 → 한국어 문구만
+const FEED_ENV = { fetch: (...a) => fetch(...a), cache: { get: k => store.get(k, null), set: (k, v) => store.set(k, v) }, now: () => Date.now(),
+  location, online: () => navigator.onLine !== false };
+const ERR_KO = { offline: '오프라인', network: '네트워크 오류', timeout: '시간 초과', 'http-404': '데이터 없음', http: '서버 응답 오류',
+  'bad-file': '데이터 파일 오류', older: '받은 데이터가 더 오래됨(캐시)', 'no-url': '데이터 주소 없음 — GitHub Pages 주소로 열어 주세요' };
+const dataUrl = () => FEED.urlFor('notams', location);
 const onGitHubPages = () => location.hostname.endsWith('.github.io');
 const PAGES_URL = 'https://wdp2j569cc-sys.github.io/notam-traffic/';
 
@@ -281,20 +277,16 @@ function renderFresh() {
   const el = $('fresh');
   if (!state.data && !dataUrl()) return; // 설정 카드가 표시 중
   if (!state.data) { el.className = ''; return; }
-  const m = (Date.now() - new Date(state.data.updated).getTime()) / 60000;
+  const f = FEED.assess('notams', state.data, Date.now());
   const aim = `<a href="${AIM_URL}" target="_blank" rel="noopener">AIM Korea</a>`;
-  const f = state.data.failed || [];
-  if (f.length) {
+  if (f.failed.length) {
     el.className = 'lv2';
-    const ls = state.data.locStatus || {};
-    const oks = f.map(l => ls[l] && ls[l].lastOk).filter(Boolean).map(t => new Date(t).getTime()).filter(isFinite);
-    const oldest = oks.length ? Math.min(...oks) : null;
-    const since = oldest ? `마지막 정상 수집 ${kstStr(oldest)} KST(${ago(new Date(oldest).toISOString())})` : '마지막 정상 수집 시각 모름';
-    el.innerHTML = `⚠︎ 최근 수집에서 <b>${esc(f.slice(0, 4).join(', '))}${f.length > 4 ? ` 외 ${f.length - 4}곳` : ''}</b>의 NOTAM을 받지 못했습니다. 이 위치는 이전 수집본(${state.data.reused}건, ${since})을 표시 중이며 그 뒤 새로 나오거나 취소된 것이 빠져 있을 수 있습니다. 비행 전 ${aim}에서 확인하세요.` + (m > 90 ? ` (데이터 ${ago(state.data.updated)})` : '');
+    const since = f.oldestLastOk ? `마지막 정상 수집 ${kstStr(f.oldestLastOk)} KST(${ago(new Date(f.oldestLastOk).toISOString())})` : '마지막 정상 수집 시각 모름';
+    el.innerHTML = `⚠︎ 최근 수집에서 <b>${esc(f.failed.slice(0, 4).join(', '))}${f.failed.length > 4 ? ` 외 ${f.failed.length - 4}곳` : ''}</b>의 NOTAM을 받지 못했습니다. 이 위치는 이전 수집본(${f.reused}건, ${since})을 표시 중이며 그 뒤 새로 나오거나 취소된 것이 빠져 있을 수 있습니다. 비행 전 ${aim}에서 확인하세요.` + (f.ageMin > 90 ? ` (데이터 ${ago(state.data.updated)})` : '');
     return;
   }
-  if (m > 180) { el.className = 'lv2'; el.innerHTML = `⚠︎ 데이터가 ${ago(state.data.updated)} 것입니다. 이후 발행·취소분이 빠져 있을 수 있습니다. 비행 전 ${aim}에서 최종 확인하세요.`; }
-  else if (m > 90) { el.className = 'lv1'; el.innerHTML = `데이터 ${ago(state.data.updated)} · 자동 갱신이 지연되고 있습니다. 비행 전 ${aim} 최종 확인.`; }
+  if (f.level === 2) { el.className = 'lv2'; el.innerHTML = `⚠︎ 데이터가 ${ago(state.data.updated)} 것입니다. 이후 발행·취소분이 빠져 있을 수 있습니다. 비행 전 ${aim}에서 최종 확인하세요.`; }
+  else if (f.level === 1) { el.className = 'lv1'; el.innerHTML = `데이터 ${ago(state.data.updated)} · 자동 갱신이 지연되고 있습니다. 비행 전 ${aim} 최종 확인.`; }
   else if (state.op) { el.className = 'lv1'; el.innerHTML = `수행 전 ${aim} 최종 확인 · 데이터 ${ago(state.data.updated)}`; }
   else el.className = '';
 }
@@ -631,24 +623,15 @@ function renderInfo() {
 state.aip = store.get('nn_aip', null);
 state.aipOn = store.get('nn_aipOn', { ROUTE: true, P: true, R: true, D: true, MOA: true, UA: true, CATA: false, TMA: false });
 let aipGroups = null, aipShapes = {};
-function aipUrl() {
-  const h = location.hostname, seg = location.pathname.split('/').filter(Boolean)[0];
-  if (h.endsWith('.github.io') && seg) return `https://raw.githubusercontent.com/${h.split('.')[0]}/${seg}/aip-data/aip.json`;
-  return 'aip.json';
-}
 async function loadAip() {
-  try {
-    const r = await fetch(aipUrl() + '?t=' + Math.floor(Date.now() / 300e3), { cache: 'no-store' });
-    if (!r.ok) throw new Error('HTTP ' + r.status);
-    const d = await r.json();
-    if (!Array.isArray(d.routes) || !Array.isArray(d.airspaces) || !d.routes.length || !d.airspaces.length || !isFinite(new Date(d.generated).getTime())) throw new Error('데이터 파일 오류');
-    if (!state.aip || state.aip.generated !== d.generated) {
-      state.aip = d; store.set('nn_aip', d);
-      if (aipGroups) { buildAipLayers(); }
-      renderInfo(); render();
-    }
-    state.aipErr = null;
-  } catch (e) { state.aipErr = navigator.onLine === false ? '오프라인' : e.message; render(); }
+  const r = await FEED.refresh('aip', FEED_ENV);
+  state.aipErr = r.error ? ERR_KO[r.error] || r.error : null;
+  if (r.changed) {
+    state.aip = r.data;
+    if (aipGroups) { buildAipLayers(); }
+    renderInfo();
+  }
+  if (r.changed || r.error) render();
 }
 const altLabel = (v, isUp) => !v ? '?' : v.unl ? 'UNL' : v.ft === 0 ? (isUp ? '0' : 'GND') : (v.ft >= 18000 && v.ft % 100 === 0 ? 'FL' + String(v.ft / 100).padStart(3, '0') : v.ft.toLocaleString() + 'ft' + (v.agl ? ' AGL' : ''));
 function aipPopup(a) {
@@ -844,8 +827,7 @@ function renderAip(ref, af) {
   // 데이터 기준일·갱신 시각과 오래됨 경고
   // 개정 주기(AIRAC 28일) 기준: 발효일로부터 35일이 지나면 새 개정이 나왔을 수 있음
   const genMs = new Date(state.aip.generated).getTime();
-  const effMs = state.aip.effective ? Date.parse(state.aip.effective) : genMs, ageD = (Date.now() - effMs) / 864e5;
-  const old = !isFinite(ageD) || ageD > 35;
+  const old = FEED.assess('aip', state.aip, Date.now()).stale;
   const meta = `<div class="small" style="padding:4px 2px">${old ? '<span class="warn">⚠︎ </span>' : ''}eAIP ${esc(state.aip.package || '?')}${state.aip.effective ? ` (발효 ${esc(state.aip.effective)})` : ''} · 데이터 생성 ${isFinite(genMs) ? ago(state.aip.generated) : '?'}` +
     (old ? ' — <span class="warn">새 AIRAC 개정이 나왔을 수 있습니다. 최신 AIP 개정을 직접 확인하고 앱 파일을 갱신하세요.</span>' : '') + (state.aipErr ? ` · <span class="warn">최신본 받기 실패(${esc(state.aipErr)})</span>` : '') + '</div>';
   $('aipSum').innerHTML = t + (old ? ' <span class="warn">⚠︎</span>' : ''); $('aipTitle').innerHTML = t;
@@ -997,24 +979,11 @@ async function loadData(manual) {
   const btn = $('refreshBtn');
   if (btn) { btn.disabled = true; btn.textContent = '⏳'; }
   const before = state.data ? state.data.updated : null;
-  try {
-    const u = dataUrl();
-    if (!u) throw new Error('데이터 주소 없음 — GitHub Pages 주소로 열어 주세요');
-    const r = await fetch(u + (u.includes('?') ? '&' : '?') + 't=' + Math.floor(Date.now() / 60000), { cache: 'no-store' });
-    if (!r.ok) throw new Error(r.status === 404 ? '데이터 없음' : 'HTTP ' + r.status);
-    const d = await r.json();
-    // 비었거나 수집 시각이 이상한 파일은 받지 않고 기존 데이터를 유지
-    if (!Array.isArray(d.notams) || !d.notams.length || !isFinite(new Date(d.updated).getTime())) throw new Error('데이터 파일 오류');
-    if (state.data && new Date(d.updated) < new Date(state.data.updated)) throw new Error('받은 데이터가 더 오래됨(캐시)');
-    state.data = { updated: d.updated, source: d.source, locations: d.locations, notams: d.notams,
-      failed: Array.isArray(d.failedLocations) ? d.failedLocations : [], reused: d.reused || 0,
-      locStatus: d.locStatus || null, push: d.push || null };
-    state.fetchErr = null;
-    store.set('nn_data', state.data);
-    if (!state.baseline) setBaseline();
-  } catch (e) {
-    state.fetchErr = navigator.onLine === false ? '오프라인' : /JSON|Unexpected/i.test(e.message) ? '데이터 파일 오류' : /fetch|network|load failed/i.test(e.message) ? '네트워크 오류' : e.message;
-  }
+  const r = await FEED.refresh('notams', FEED_ENV);
+  // 저장 공간 부족으로 캐시가 낡았어도 화면의 더 새 데이터를 되돌리지 않음
+  if (r.data && (!state.data || !(new Date(r.data.updated) < new Date(state.data.updated)))) state.data = r.data;
+  state.fetchErr = r.error ? ERR_KO[r.error] || r.error : null;
+  if (!r.error && state.data && !state.baseline) setBaseline();
   if (btn) { btn.disabled = false; btn.textContent = '🔄'; }
   renderInfo(); render(); checkPushStatus();
   if (manual && !state.fetchErr) {

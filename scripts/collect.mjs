@@ -36,7 +36,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   for (const e of r.errors) console.error('오류:', e);
   const code = exitCodeOf(r.outcome);
   if (r.outcome === 'no-notams') console.log('::warning::FAA에서 NOTAM을 받지 못함 — 기존 데이터 유지');
-  else if (code) console.log(`::error::${r.outcome === 'save-failed' ? '저장 실패' : '직전 수집본(notam-data)을 받지 못함 — 덮어쓰지 않고 중단'}`);
+  else if (code) console.log(`::error::${r.outcome === 'save-failed' ? '저장 실패' : r.outcome === 'invalid' ? '수집 결과 형식 오류 — 저장 안 함' : '직전 수집본(notam-data)을 받지 못함 — 덮어쓰지 않고 중단'}`);
   console.log(`결과: ${r.outcome}`);
   process.exit(code);
 }

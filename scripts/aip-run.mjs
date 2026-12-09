@@ -1,6 +1,8 @@
 // eAIP 주간 갱신 1회: 직전 데이터 읽기 → 발효 패키지 찾기 → 장 받기 → 해석 → 검사 → 저장.
 // 반복·자기 재실행 없음. 네트워크(source)·저장소(store)·시계(now)는 주입.
 import { assembleAip, countsOf, REQUIRED, SECTIONS } from './parse-aip.mjs';
+import { createRequire } from 'node:module';
+const FEED = createRequire(import.meta.url)('../feed.js');   // 앱과 같은 형식 검사
 
 const DAY = 864e5;
 /** 유형별 최소 개수 — 한 장이 통째로 빠지거나 형식이 바뀐 경우를 잡음 */
@@ -83,6 +85,8 @@ export async function runAipUpdate({ source, store, now, log = () => {} }) {
   if (same) return done('unchanged', { package: pkg, effective, counts });
 
   const data = { package: pkg, generated: new Date(now()).toISOString(), source: 'AIM Korea eAIP (aim.koca.go.kr)', routes, airspaces, effective };
+  const chk = FEED.check('aip', data);
+  if (!chk.ok) { errors.push('형식 오류 — 저장 안 함: ' + chk.problems.join(', ')); return done('validation-failed', { package: pkg, effective, counts }); }
   try { await store.save({ aipJson: JSON.stringify(data) }); }
   catch (e) { errors.push('저장 실패: ' + (e.message || e)); return done('save-failed', { package: pkg, effective, counts }); }
   return done('saved', { package: pkg, effective, counts });
