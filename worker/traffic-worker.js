@@ -1,5 +1,7 @@
+// ⚠︎ 자동 생성 파일 — 직접 고치지 마세요. worker/relay.src.js·traffic-core.js 를 고친 뒤 node scripts/build-worker.mjs
 /**
- * 실시간 항공기 중계 서버 (Cloudflare Workers 무료 플랜) — 이 파일 하나를 그대로 붙여넣으면 됩니다.
+ * 실시간 항공기 중계 서버 (Cloudflare Workers 무료 플랜) — worker/traffic-worker.js 하나를 그대로 붙여넣으면 됩니다.
+ * (이 원본 worker/relay.src.js 에 traffic-core.js 를 끼워 넣어 scripts/build-worker.mjs 가 생성)
  *
  * 왜 필요한가: 아이폰 Safari가 공개 ADS-B 서버(adsb.lol 등)에 직접 묻는 것을 막아서(CORS),
  *            이 서버가 대신 받아 앱에 전달합니다.
@@ -90,27 +92,108 @@ function params(url) {
   };
   return { lat: num('lat', -90, 90), lon: num('lon', -180, 180), r: Math.round(num('r', 1, 250, '25')) };
 }
-async function getJson(u, init = {}) {
-  const ac = new AbortController();
-  const t = setTimeout(() => ac.abort(), TIMEOUT_MS);
-  try {
-    const res = await fetch(u, Object.assign({ signal: ac.signal }, init, { headers: Object.assign({ 'User-Agent': 'notam-traffic-relay/2.0', 'Accept': 'application/json' }, init.headers || {}) }));
-    if (!res.ok) throw new Error('HTTP ' + res.status);
-    return await res.json();
-  } catch (e) {
-    throw new Error(e.name === 'AbortError' ? '시간초과' : (e.message || String(e)));
-  } finally { clearTimeout(t); }
-}
-function readsb(ac, src) {
-  if (!Array.isArray(ac)) throw new Error('응답 형식 오류');
-  return ac.filter(a => a && a.lat != null && a.lon != null).map(a => ({
-    hex: a.hex, flight: (a.flight || '').trim(), reg: a.r || '', type: a.t || '',
-    lat: a.lat, lon: a.lon, ground: a.alt_baro === 'ground',
-    alt: a.alt_baro === 'ground' ? 0 : (typeof a.alt_baro === 'number' ? a.alt_baro : (typeof a.alt_geom === 'number' ? a.alt_geom : null)),
-    gs: a.gs ?? null, track: a.track ?? a.true_heading ?? null, vr: a.baro_rate ?? a.geom_rate ?? null,
-    squawk: a.squawk || '', seen: a.seen_pos ?? a.seen ?? null, src
-  }));
-}
+// ───────── ADS-B 받기: traffic-core.js(앱과 같은 코드)를 아래에 그대로 끼워 넣음 ─────────
+// ── traffic-core.js 시작 ──
+/* traffic-core.js — ADS-B 소스 받기·형식 통일 (브라우저·Node·Cloudflare Worker 공용, 의존성 없음)
+ * Worker 파일(worker/traffic-worker.js)에는 scripts/build-worker.mjs 가 이 파일을 그대로 끼워 넣는다.
+ * 소스 순서: (중계 서버가 설정돼 있으면) 중계 서버 → adsb.lol → airplanes.live → adsb.fi → OpenSky
+ * (공개 CORS 중계는 쓰지 않음: 기준 위치가 제3자 중계를 거치지 않게)
+ */
+(function (root) {
+  'use strict';
+  const num = v => (v != null && v !== '' && isFinite(+v) ? +v : null);
+
+  /** readsb 형식(adsb.lol·airplanes.live·adsb.fi·중계 서버) → 공통 형식. 배열이 아니면 형식 오류 */
+  function readsb(ac, src) {
+    if (!Array.isArray(ac)) throw new Error('응답 형식 오류');
+    return ac.filter(a => a && num(a.lat) != null && num(a.lon) != null).map(a => {
+      const ground = a.alt_baro === 'ground' || a.ground === true;
+      return {
+        hex: String(a.hex || '').toLowerCase(), flight: String(a.flight || '').trim(), reg: String(a.r || a.reg || ''), type: String(a.t || a.type || ''),
+        lat: +a.lat, lon: +a.lon, ground,
+        alt: ground ? 0 : (typeof a.alt_baro === 'number' ? a.alt_baro : typeof a.alt === 'number' ? a.alt : typeof a.alt_geom === 'number' ? a.alt_geom : null),
+        gs: num(a.gs), track: num(a.track) ?? num(a.true_heading),
+        vr: num(a.baro_rate) ?? num(a.geom_rate) ?? num(a.vr),
+        squawk: String(a.squawk || ''), seen: num(a.seen_pos) ?? num(a.seen), src: a.src || src
+      };
+    });
+  }
+  /** OpenSky states → 공통 형식 (미터·m/s 를 ft·kt·fpm 으로). nowSec: 현재 시각(초) */
+  function openSky(j, nowSec) {
+    if (!j || (j.states != null && !Array.isArray(j.states))) throw new Error('응답 형식 오류');
+    return (j.states || []).filter(s => num(s[5]) != null && num(s[6]) != null).map(s => ({
+      hex: String(s[0] || '').toLowerCase(), flight: String(s[1] || '').trim(), reg: '', type: '', lat: +s[6], lon: +s[5], ground: !!s[8],
+      alt: s[8] ? 0 : (num(s[7]) != null ? s[7] * 3.28084 : num(s[13]) != null ? s[13] * 3.28084 : null),
+      gs: num(s[9]) != null ? s[9] * 1.94384 : null, track: num(s[10]), vr: num(s[11]) != null ? s[11] * 196.85 : null,
+      squawk: String(s[14] || ''), seen: num(s[4]) != null ? Math.max(0, nowSec - s[4]) : null, src: 'OpenSky'
+    }));
+  }
+
+  async function getJson(d, url, ms, extra) {
+    const ac = new AbortController(); const t = setTimeout(() => ac.abort(), ms);
+    try {
+      const headers = Object.assign({}, d.headers || {}, extra || {});
+      const init = Object.assign({ signal: ac.signal }, d.init || {}, Object.keys(headers).length ? { headers } : {});
+      const r = await d.fetch(url, init);
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      return await r.json();
+    } finally { clearTimeout(t); }
+  }
+  const bbox = (la, lo, r) => { const dLat = r / 60, dLon = r / (60 * Math.cos(la * Math.PI / 180)); return `lamin=${(la - dLat).toFixed(3)}&lamax=${(la + dLat).toFixed(3)}&lomin=${(lo - dLon).toFixed(3)}&lomax=${(lo + dLon).toFixed(3)}`; };
+  /** [이름, url(la,lo,r), 해석(json, nowSec)] */
+  const SOURCES = [
+    ['adsb.lol', (la, lo, r) => `https://api.adsb.lol/v2/point/${la}/${lo}/${r}`, j => readsb(j && j.ac, 'adsb.lol')],
+    ['airplanes.live', (la, lo, r) => `https://api.airplanes.live/v2/point/${la}/${lo}/${r}`, j => readsb(j && j.ac, 'airplanes.live')],
+    ['adsb.fi', (la, lo, r) => `https://opendata.adsb.fi/api/v2/lat/${la}/lon/${lo}/dist/${r}`, j => readsb(j && (j.ac || j.aircraft), 'adsb.fi')],
+    ['OpenSky', (la, lo, r) => `https://opensky-network.org/api/states/all?${bbox(la, lo, r)}`, openSky]
+  ];
+  const why = e => e && e.name === 'AbortError' ? '시간초과' : (e && e.message) || String(e);
+  const isCors = e => /Failed to fetch|Load failed|NetworkError|CORS/i.test(e && e.message || '');
+
+  /**
+   * 항공기 목록 받기 (첫 성공 소스).
+   * q: {lat, lon, r(NM)}
+   * deps: {fetch, now?, timeoutMs?, relayUrl?, memory?: {blocked:Set, pref?}, headers?, init?, headersFor?: async name => 헤더|null}
+   * 반환 {aircraft, source, errors, relay}. 모두 실패하면 Error(.errors) throw
+   */
+  async function fetchTraffic(q, deps) {
+    const d = Object.assign({ timeoutMs: 10000, now: Date.now }, deps);
+    const la = +(+q.lat).toFixed(4), lo = +(+q.lon).toFixed(4), r = Math.min(250, Math.max(1, Math.round(q.r)));
+    const errors = [];
+    if (d.relayUrl) {
+      try {
+        const j = await getJson(d, `${d.relayUrl.replace(/\/$/, '')}/traffic?lat=${la}&lon=${lo}&r=${r}`, Math.max(d.timeoutMs, 12000));
+        if (!j || !Array.isArray(j.aircraft)) throw new Error('응답 형식 오류');
+        // 예전 중계 서버는 모든 소스 실패 시 빈 목록 + source '없음'을 돌려줌 → '항공기 없음'으로 오해하지 않게 실패로 처리
+        if (!j.aircraft.length && (!j.source || j.source === '없음')) throw new Error('중계 서버의 모든 소스 실패' + (j.errors && j.errors.length ? ' (' + j.errors.slice(0, 2).join(', ') + ')' : ''));
+        return { aircraft: readsb(j.aircraft, j.source || '중계 서버'), source: `중계 서버(${j.source || '?'})`, errors: Array.isArray(j.errors) ? j.errors : [], relay: true };
+      } catch (e) { errors.push(`중계 서버: ${why(e)}`); }
+    }
+    const mem = d.memory || { blocked: new Set() };
+    const order = SOURCES.filter(s => !mem.blocked.has(s[0])).sort((a, b) => (b[0] === mem.pref) - (a[0] === mem.pref));
+    for (const [name, url, parse] of order) {
+      try {
+        const extra = d.headersFor ? await Promise.resolve(d.headersFor(name)).catch(() => null) : null;
+        const aircraft = parse(await getJson(d, url(la, lo, r), d.timeoutMs, extra), d.now() / 1000);
+        return { aircraft, source: name, errors, relay: false };
+      } catch (e) {
+        const cors = isCors(e);
+        if (cors && d.memory) mem.blocked.add(name);
+        errors.push(`${name}: ${cors ? '브라우저 차단' : why(e)}`);
+      }
+    }
+    const err = new Error(order.length ? '모든 소스 실패' : '공개 소스가 모두 브라우저에서 차단됨');
+    err.errors = errors;
+    throw err;
+  }
+
+  const api = { fetchTraffic, normalize: { readsb, openSky }, SOURCES: SOURCES.map(s => s[0]) };
+  if (typeof module !== 'undefined' && module.exports) module.exports = api;
+  else root.TRAFFIC_CORE = api;
+})(typeof globalThis !== 'undefined' ? globalThis : this);
+// ── traffic-core.js 끝 ──
+const CORE = globalThis.TRAFFIC_CORE;
+
 async function openSkyToken(env) {
   if (!env.OPENSKY_CLIENT_ID) return null;
   if (osToken && Date.now() < osExp) return osToken;
@@ -123,32 +206,15 @@ async function openSkyToken(env) {
   osToken = j.access_token; osExp = Date.now() + ((j.expires_in || 1800) - 60) * 1000;
   return osToken;
 }
-async function openSky(env, { lat, lon, r }) {
-  const dLat = r / 60, dLon = r / (60 * Math.cos(lat * Math.PI / 180));
-  const tok = await openSkyToken(env).catch(() => null);
-  const j = await getJson(`https://opensky-network.org/api/states/all?lamin=${(lat - dLat).toFixed(3)}&lamax=${(lat + dLat).toFixed(3)}&lomin=${(lon - dLon).toFixed(3)}&lomax=${(lon + dLon).toFixed(3)}`,
-    tok ? { headers: { Authorization: `Bearer ${tok}` } } : {});
-  return (j.states || []).filter(s => s[5] != null && s[6] != null).map(s => ({
-    hex: s[0], flight: (s[1] || '').trim(), reg: '', type: '', lat: s[6], lon: s[5], ground: !!s[8],
-    alt: s[8] ? 0 : (s[7] != null ? s[7] * 3.28084 : (s[13] != null ? s[13] * 3.28084 : null)),
-    gs: s[9] != null ? s[9] * 1.94384 : null, track: s[10], vr: s[11] != null ? s[11] * 196.85 : null,
-    squawk: s[14] || '', seen: s[4] != null ? Math.max(0, Date.now() / 1000 - s[4]) : null, src: 'OpenSky'
-  }));
-}
 async function getTraffic(q, env) {
-  const { lat, lon, r } = q;
-  const sources = [
-    ['adsb.lol', () => getJson(`https://api.adsb.lol/v2/point/${lat}/${lon}/${r}`).then(j => readsb(j.ac, 'adsb.lol'))],
-    ['airplanes.live', () => getJson(`https://api.airplanes.live/v2/point/${lat}/${lon}/${r}`).then(j => readsb(j.ac, 'airplanes.live'))],
-    ['adsb.fi', () => getJson(`https://opendata.adsb.fi/api/v2/lat/${lat}/lon/${lon}/dist/${r}`).then(j => readsb(j.ac || j.aircraft, 'adsb.fi'))],
-    ['OpenSky', () => openSky(env, q)]
-  ];
-  const errors = [];
-  for (const [name, fn] of sources) {
-    try { return { ok: true, aircraft: await fn(), source: name, errors }; }
-    catch (e) { errors.push(`${name}: ${e.message}`); }
-  }
-  return { ok: false, errors };
+  try {
+    const out = await CORE.fetchTraffic(q, {
+      fetch: (u, i) => fetch(u, i), timeoutMs: TIMEOUT_MS,
+      headers: { 'User-Agent': 'notam-traffic-relay/3.0', 'Accept': 'application/json' },
+      headersFor: async name => { if (name !== 'OpenSky') return null; const t = await openSkyToken(env).catch(() => null); return t ? { Authorization: `Bearer ${t}` } : null; }
+    });
+    return Object.assign({ ok: true }, out);
+  } catch (e) { return { ok: false, errors: e.errors || [e.message] }; }
 }
 
 // ───────── NOTAM 수집 정시 실행 요청 (GitHub workflow_dispatch) ─────────

@@ -82,10 +82,10 @@
 ## 저장소 구성
 | 경로 | 내용 |
 |---|---|
-| `index.html`, `app.js`, `lock.js`, `notam.js`, `nearby-core.js`, `traffic.js`, `sw.js`, `manifest.webmanifest`, `icon*`, `vendor/leaflet` | 앱 (GitHub Pages) |
+| `index.html`, `app.js`, `lock.js`, `notam.js`, `nearby-core.js`, `sections.js`, `traffic-core.js`, `traffic.js`, `sw.js`, `manifest.webmanifest`, `icon*`, `vendor/leaflet` | 앱 (GitHub Pages) |
 | `scripts/collect.mjs` → `collection-run.mjs` (`fetch-notams.mjs`, `notify.mjs`) | NOTAM 수집 1회·푸시 알림 (Actions) |
 | `scripts/aip-update.mjs` → `aip-run.mjs` (`parse-aip.mjs`, `git-store.mjs`) | eAIP 항로·공역 갱신 1회 (Actions, 매주). `fetch-aip-raw.mjs`는 원문 HTML 저장용 개발 도구 |
-| `worker/traffic-worker.js` | Cloudflare Worker: 매시 NOTAM 수집 실행 요청(GH_TOKEN) + 실시간 항공기 중계 |
+| `worker/traffic-worker.js` | Cloudflare Worker: 매시 NOTAM 수집 실행 요청(GH_TOKEN) + 실시간 항공기 중계. **자동 생성 파일** — `worker/relay.src.js`·`traffic-core.js`를 고친 뒤 `node scripts/build-worker.mjs` (시험이 낡은 파일을 잡아냄) |
 | `tests/` | 판정·수집·알림·항공기 시험 |
 | 브랜치 `notam-data` / `aip-data` | 자동 수집 결과 (앱이 읽음) |
 

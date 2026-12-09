@@ -1,6 +1,6 @@
 /* app.js — 내 주변 NOTAM 본체 (lock.js가 잠금 해제 후 불러옴) */
 'use strict';
-const APP_VER = 'v34';
+const APP_VER = 'v35';
 const VAPID_PUBLIC = 'BAD9VkAR9bCqI_1ssG26vBTq5G4qvh5gfQvUN70rpbKELZG3bid5gG3CsBB01m0A-EpKFjr7HxEpdfzb57w-xno';
 const AIM_URL = 'https://aim.koca.go.kr';
 const AIP_TYPES = {
@@ -902,14 +902,12 @@ state.trafficOn = store.get('nn_traffic', false);
 state.tAlertNm = store.get('nn_tAlertNm', 5);
 state.tAlertFt = store.get('nn_tAlertFt', 10000);
 state.relayUrl = store.get('nn_relayUrl', '');
-const traf = { list: [], source: '', t: 0, err: null, errors: [], trails: {}, timer: null, busy: false, blocked: new Set(), alerted: new Set(), layer: null, markers: {} };
+// 받기·근접 판정·항적·경보 전이는 traffic.js 추적기가 맡음. 여기서는 화면만
+const tracker = TRAFFIC.createTracker({ prefStore: { get: () => store.get('nn_trafSrc', null), set: v => store.set('nn_trafSrc', v) } });
+const traf = { timer: null, busy: false, layer: null, markers: {} };
 const TRAF_EVERY = 10000;
 const trafficNowOk = () => { const [f, t] = windowRange(), n = Date.now(); return f <= n + 60e3 && t >= n - 60e3; };
-function altTxt(a) {
-  if (a.ground) return '지상';
-  if (a.alt == null) return '고도 ?';
-  return a.alt >= 18000 ? 'FL' + String(Math.round(a.alt / 100)).padStart(3, '0') : Math.round(a.alt).toLocaleString() + 'ft';
-}
+const altTxt = TRAFFIC.altText;
 function acIcon(a, stale) {
   const col = stale ? '#9e9e9e' : a.emergency ? '#e040fb' : a.alert ? '#ff1744' : a.ground ? '#9e9e9e' : '#ffd600';
   const rot = a.track != null ? a.track : 0;
@@ -922,38 +920,16 @@ function acPopup(a) {
     `<br>고도 <b>${altTxt(a)}</b>${vr}${a.gs != null ? ' · ' + Math.round(a.gs) + 'kt' : ''}${a.track != null ? ' · ' + Math.round(a.track) + '°' : ''}` +
     `<br>기준까지 ${a.inside ? '<b>기준 안</b>' : a.distNm.toFixed(1) + ' NM'}${a.squawk ? ' · SQ ' + esc(a.squawk) : ''}` +
     (a.emergency ? `<br><b style="color:#c62828">⚠︎ ${esc(a.emergency)}</b>` : '') +
-    `<br><span style="color:#777">${esc(a.src || traf.source)} · ADS-B 수신분만 표시</span>`;
+    `<br><span style="color:#777">${esc(a.src || '')} · ADS-B 수신분만 표시</span>`;
 }
 async function pollTraffic() {
   if (!state.trafficOn || traf.busy || document.hidden) return;
-  const ref = refShape();
-  if (!ref || !trafficNowOk()) { renderTraffic(); return; }
   traf.busy = true;
   try {
-    const qc = TRAFFIC.queryCircle(ref, 5);
-    const res = await TRAFFIC.fetchTraffic({ lat: qc.lat, lon: qc.lon, r: qc.r, relayUrl: state.relayUrl, blocked: traf.blocked, pref: store.get('nn_trafSrc', null) });
-    if (!res.relay) store.set('nn_trafSrc', res.source);
     const af = altFilter();
-    traf.list = TRAFFIC.assess(res.aircraft, ref, { alertNm: +state.tAlertNm || 5, altLo: af.lo, altHi: af.hi, alertFt: +state.tAlertFt || 10000 })
-      .filter(a => a.distNm <= qc.r);
-    traf.source = res.source; traf.t = Date.now(); traf.err = null; traf.errors = res.errors || [];
-    const now = traf.t, fresh = [];
-    for (const a of traf.list) {
-      const tr = traf.trails[a.hex] || (traf.trails[a.hex] = []);
-      const last = tr[tr.length - 1];
-      if (!last || last[0] !== a.lat || last[1] !== a.lon) tr.push([a.lat, a.lon, now]);
-      if (tr.length > 120) tr.shift();
-      if ((a.alert || a.emergency) && !traf.alerted.has(a.hex)) { traf.alerted.add(a.hex); fresh.push(a); }
-    }
-    if (fresh.length) {
-      // 새로 경보 대상이 된 항공기를 한 번에 알림 (여러 대면 합쳐서)
-      toast('⚠︎ ' + fresh.slice(0, 3).map(a => `${a.emergency ? a.emergency + ' ' : '근접 '}${a.flight || a.reg || a.hex} ${a.inside ? '기준 안' : a.distNm.toFixed(1) + 'NM'} ${altTxt(a)}`).join(' / ') + (fresh.length > 3 ? ` 외 ${fresh.length - 3}` : ''));
-      if (navigator.vibrate) navigator.vibrate([200, 100, 200]);
-    }
-    for (const h of [...traf.alerted]) if (!traf.list.some(a => a.hex === h && (a.alert || a.emergency))) traf.alerted.delete(h);
-    for (const k of Object.keys(traf.trails)) { const tr = traf.trails[k]; if (now - tr[tr.length - 1][2] > 600e3) delete traf.trails[k]; }
-  } catch (e) {
-    traf.err = e.message; traf.errors = e.errors || [];
+    const snap = await tracker.poll({ ref: refShape(), relayUrl: state.relayUrl, alertNm: +state.tAlertNm || 5, alertFt: +state.tAlertFt || 10000,
+      altLo: af.lo, altHi: af.hi, active: trafficNowOk() });
+    if (snap.alertText) { toast(snap.alertText); if (navigator.vibrate) navigator.vibrate([200, 100, 200]); }
   } finally { traf.busy = false; }
   renderTraffic();
 }
@@ -969,17 +945,17 @@ function renderTraffic() {
   $('trafficBtn').classList.toggle('main', state.trafficOn);
   if (!state.trafficOn) { box.hidden = true; if (traf.layer) traf.layer.clearLayers(); return; }
   box.hidden = false;
-  const now = Date.now(), age = traf.t ? Math.round((now - traf.t) / 1000) : null, stale = age == null || age > 60;
+  const snap = tracker.snapshot(), age = snap.ageSec, stale = snap.stale;
   let st;
   if (!trafficNowOk()) st = '<span class="warn">선택한 기간이 현재가 아니라 실시간 항공기는 표시하지 않습니다 (지금·6h 등에서 표시).</span>';
-  else if (traf.err && stale) st = `<span class="bad">⚠︎ 항공기 정보를 받지 못했습니다 (${esc(traf.err)}).</span><br>${esc(traf.errors.slice(0, 3).join(' · '))}<br>${state.relayUrl ? '<b>중계 서버</b>도 응답하지 않았습니다. 중계 서버 주소와 Cloudflare 배포 상태를 확인하세요.' : '아이폰 Safari가 공개 서버 직접 접속을 막고 있습니다. <a href="#" id="relayGo" style="color:var(--acc)">⚙︎ 중계 서버 만들기</a>(무료, 약 5분) 후 주소를 넣으면 받을 수 있습니다.'}`;
-  else if (!traf.t) st = '받는 중…';
-  else st = `${stale ? '<span class="warn">⚠︎ 갱신 지연 · </span>' : ''}${esc(traf.source)} · ${kstStr(traf.t)} KST 기준(${age}초 전) · 10초마다 갱신` +
-    (traf.err ? ` · <span class="warn">최근 받기 실패</span>` : '') + '<br>ADS-B를 송출하는 항공기만 보입니다 (군용기·소형기·드론 상당수 미표시). 관제 정보를 대체하지 않습니다.';
+  else if (snap.error && stale) st = `<span class="bad">⚠︎ 항공기 정보를 받지 못했습니다 (${esc(snap.error)}).</span><br>${esc(snap.errors.slice(0, 3).join(' · '))}<br>${state.relayUrl ? '<b>중계 서버</b>도 응답하지 않았습니다. 중계 서버 주소와 Cloudflare 배포 상태를 확인하세요.' : '아이폰 Safari가 공개 서버 직접 접속을 막고 있습니다. <a href="#" id="relayGo" style="color:var(--acc)">⚙︎ 중계 서버 만들기</a>(무료, 약 5분) 후 주소를 넣으면 받을 수 있습니다.'}`;
+  else if (!snap.t) st = '받는 중…';
+  else st = `${stale ? '<span class="warn">⚠︎ 갱신 지연 · </span>' : ''}${esc(snap.source)} · ${kstStr(snap.t)} KST 기준(${age}초 전) · 10초마다 갱신` +
+    (snap.error ? ` · <span class="warn">최근 받기 실패</span>` : '') + '<br>ADS-B를 송출하는 항공기만 보입니다 (군용기·소형기·드론 상당수 미표시). 관제 정보를 대체하지 않습니다.';
   $('trafStatus').innerHTML = st;
   const go = document.getElementById('relayGo');
   if (go) go.onclick = e => { e.preventDefault(); $('condBox').open = true; $('relayHelp').open = true; $('relayUrl').scrollIntoView({ behavior: 'smooth', block: 'center' }); };
-  const list = trafficNowOk() ? traf.list : [];
+  const list = trafficNowOk() ? snap.aircraft : [];
   const nAlert = list.filter(a => a.alert).length, nEm = list.filter(a => a.emergency).length;
   $('trafSum').innerHTML = `📡 주변 항공기 ${list.length}대` + (nAlert ? ` · <span style="color:var(--red)">근접 ${nAlert}</span>` : '') + (nEm ? ` · <span style="color:#e040fb">비상 ${nEm}</span>` : '');
   $('trafList').innerHTML = list.slice(0, 40).map(a => `<div class="acrow${a.alert || a.emergency ? ' alert' : ''}" data-h="${esc(a.hex)}">
@@ -991,8 +967,7 @@ function renderTraffic() {
   if (!traf.layer) traf.layer = L.layerGroup().addTo(map);
   traf.layer.clearLayers(); traf.markers = {};
   for (const a of list) {
-    const tr = traf.trails[a.hex];
-    if (tr && tr.length > 1) L.polyline(tr.map(p => [p[0], p[1]]), { color: a.alert ? '#ff1744' : '#ffd600', weight: 1.5, opacity: .6, interactive: false }).addTo(traf.layer);
+    if (a.trail.length > 1) L.polyline(a.trail, { color: a.alert ? '#ff1744' : '#ffd600', weight: 1.5, opacity: .6, interactive: false }).addTo(traf.layer);
     const m = L.marker([a.lat, a.lon], { icon: acIcon(a, stale), zIndexOffset: a.alert ? 1000 : 500 })
       .bindPopup(acPopup(a)).bindTooltip(`${esc(a.flight || a.reg || '')} ${altTxt(a)}`, { permanent: true, direction: 'right', offset: [10, 0], className: 'aclabel' });
     m.addTo(traf.layer); traf.markers[a.hex] = m;
@@ -1014,7 +989,7 @@ $('trafficBtn').onclick = () => {
   if (u && !/^https:\/\/[\w.-]+(\/[\w./-]*)?$/.test(u)) { toast('중계 서버 주소는 https://로 시작해야 합니다'); $('relayUrl').value = state.relayUrl; return; }
   state.relayUrl = u;
   store.set('nn_tAlertNm', state.tAlertNm); store.set('nn_tAlertFt', state.tAlertFt); store.set('nn_relayUrl', state.relayUrl);
-  traf.blocked.clear(); if (state.trafficOn) pollTraffic();
+  if (state.trafficOn) pollTraffic();   // 중계 주소가 바뀌면 추적기가 차단 기억을 스스로 초기화
   loadData(true);
 });
 
