@@ -1,0 +1,564 @@
+{
+ "package": "2026-12-10",
+ "note": "assembleAip 결과 고정값. 파서를 바꿔 값이 달라지면 원문(fixture)과 대조해 맞는 쪽으로 고친다.",
+ "counts": {
+  "ROUTE": 54,
+  "P": 4,
+  "R": 58,
+  "D": 55,
+  "MOA": 59,
+  "CATA": 7,
+  "UA": 18,
+  "TMA": 54
+ },
+ "digests": {
+  "ROUTE:conv": "04471fb641cf9563",
+  "ROUTE:rnav": "d2abc5a00463bd03",
+  "CATA": "0e9e716fabb68339",
+  "D": "0d4fe012016ad3dc",
+  "MOA": "733aa29217729c35",
+  "P": "9f9fd171cf27f20d",
+  "R": "2e144aeb92bb7349",
+  "TMA": "7a82d245041b6b5f",
+  "UA": "35569dacf17e46fb"
+ },
+ "routeIds": [
+  "A582",
+  "A586*",
+  "A593",
+  "A595",
+  "B332",
+  "B467",
+  "B576*",
+  "G339",
+  "G585",
+  "G597",
+  "V11",
+  "V543",
+  "V547",
+  "V549",
+  "W45",
+  "W61",
+  "W62",
+  "W526",
+  "L512",
+  "Y233",
+  "Y253",
+  "Y644",
+  "Y655",
+  "Y657",
+  "Y659",
+  "Y677",
+  "Y685",
+  "Y697",
+  "Y711",
+  "Y722",
+  "Y744",
+  "Y781",
+  "Y782",
+  "Z50",
+  "Y437",
+  "Y571",
+  "Y572",
+  "Y579",
+  "Z51",
+  "Z52",
+  "Z53",
+  "Z54",
+  "Z55",
+  "Z56",
+  "Z57",
+  "Z63",
+  "Z81",
+  "Z82",
+  "Z83",
+  "Z84",
+  "Z85",
+  "Z86",
+  "Z91",
+  "Y590"
+ ],
+ "airspaces": {
+  "RK P73": {
+   "id": "RK P73",
+   "name": "RK P73 SEOUL",
+   "type": "P",
+   "section": "ENR 5.1",
+   "geoms": [
+    {
+     "kind": "circle",
+     "center": [
+      37.535833,
+      126.977222
+     ],
+     "radiusNm": 2
+    },
+    {
+     "kind": "circle",
+     "center": [
+      37.542222,
+      126.995278
+     ],
+     "radiusNm": 2
+    }
+   ],
+   "approx": true,
+   "upper": {
+    "ft": null,
+    "agl": false,
+    "unl": true
+   },
+   "lower": {
+    "ft": 0,
+    "agl": false
+   },
+   "vtext": "UNL / GND",
+   "remarks": "Refer to ENR 1.2(Flight Procedures in the vicinity of · RK P73, Air Control Procedures, etc.) · The commander of Capital Defence command."
+  },
+  "RK P518": {
+   "id": "RK P518",
+   "name": "RK P518 KOREAN TACTICAL ZONE",
+   "type": "P",
+   "section": "ENR 5.1",
+   "geoms": [
+    {
+     "kind": "polygon",
+     "pts": [
+      [
+       37.65,
+       126.166667
+      ],
+      [
+       37.716667,
+       126.683333
+      ],
+      [
+       37.633333,
+       126.883333
+      ],
+      [
+       37.966667,
+       127.666667
+      ],
+      [
+       38.066667,
+       128.516667
+      ],
+      [
+       38.133333,
+       128.533333
+      ],
+      [
+       38.2,
+       128.6
+      ],
+      [
+       38.65,
+       128.6
+      ],
+      [
+       38.65,
+       126.166667
+      ]
+     ]
+    }
+   ],
+   "approx": true,
+   "upper": {
+    "ft": null,
+    "agl": false,
+    "unl": true
+   },
+   "lower": {
+    "ft": 0,
+    "agl": false
+   },
+   "vtext": "UNL / GND",
+   "remarks": "Demilitarized zone · MCRC/FOC · VMC-IMC · Incheon Airport Instrument Flight Procedures · Protected Area (S1) as follows : · 374153N 1261628E - 374336N 1262933E - · 374208N 1263410E - 373936N 1261436E - · 374028N 1261446E - 374153N 1261628E · ALT : 1 600 ft - 6 000 ft AMSL · Restriction : · Controlle"
+  },
+  "RK R17": {
+   "id": "RK R17",
+   "name": "RK R17 YEOJU",
+   "type": "R",
+   "section": "ENR 5.1",
+   "geoms": [
+    {
+     "kind": "circle",
+     "center": [
+      37.336111,
+      127.597778
+     ],
+     "radiusNm": 5
+    }
+   ],
+   "approx": false,
+   "upper": {
+    "ft": 15000,
+    "agl": false
+   },
+   "lower": {
+    "ft": 0,
+    "agl": false
+   },
+   "vtext": "FL 150 / GND",
+   "remarks": "Air to ground firing · ROKAF AFOC/DOT · AOC Suwon AB · CONT 2100-1500 UTC · VMC-IMC"
+  },
+  "RK R155B": {
+   "id": "RK R155B",
+   "name": "RK R155B SEONGJU",
+   "type": "R",
+   "section": "ENR 5.1",
+   "geoms": [
+    {
+     "kind": "polygon",
+     "pts": [
+      [
+       36.021667,
+       128.171389
+      ],
+      [
+       36.045278,
+       128.225833
+      ],
+      [
+       36.068889,
+       128.280278
+      ]
+     ]
+    }
+   ],
+   "approx": true,
+   "upper": {
+    "ft": 19600,
+    "agl": false
+   },
+   "lower": {
+    "ft": 0,
+    "agl": false
+   },
+   "vtext": "FL 196 / SFC",
+   "remarks": "USARMY · (Control and Reporting Center(CRC), Cobra · Operations, Air Defense Artillery Officer) · TEL DSN (315) 784-2729, COM +82 050334-2729 · by NOTAM(THIS NOTAM APPLIES ONLY TO THE · MIL ACFT EQUIPPED WITH EED(ELECTRO · EXPLOSIVE DEVICE))"
+  },
+  "Seoul TMA T 01": {
+   "id": "Seoul TMA T 01",
+   "name": "Seoul Terminal Control Area T 01",
+   "type": "TMA",
+   "section": "ENR 2.1",
+   "geoms": [
+    {
+     "kind": "polygon",
+     "pts": [
+      [
+       37.352778,
+       125.548056
+      ],
+      [
+       37.652778,
+       126.164722
+      ],
+      [
+       37.719444,
+       126.681111
+      ],
+      [
+       37.636111,
+       126.881111
+      ],
+      [
+       37.969444,
+       127.664444
+      ],
+      [
+       37.271944,
+       127.664444
+      ],
+      [
+       37.252778,
+       127.397778
+      ],
+      [
+       37.302778,
+       127.314444
+      ],
+      [
+       37.302778,
+       127.147778
+      ],
+      [
+       37.352778,
+       126.964444
+      ],
+      [
+       37.340278,
+       126.806111
+      ],
+      [
+       37.148611,
+       126.610278
+      ],
+      [
+       37.141944,
+       126.528611
+      ],
+      [
+       37.093889,
+       126.366111
+      ],
+      [
+       37.088056,
+       125.8025
+      ],
+      [
+       37.269444,
+       125.798056
+      ]
+     ]
+    }
+   ],
+   "approx": false,
+   "upper": {
+    "ft": 18500,
+    "agl": false
+   },
+   "lower": {
+    "ft": 1000,
+    "agl": true
+   },
+   "vtext": "FL 185 / 1 000 ft AGL",
+   "remarks": "Class B, D, E"
+  },
+  "Seoul TMA T 07": {
+   "id": "Seoul TMA T 07",
+   "name": "Seoul Terminal Control Area T 07",
+   "type": "TMA",
+   "section": "ENR 2.1",
+   "geoms": [
+    {
+     "kind": "polygon",
+     "pts": [
+      [
+       36.879444,
+       126.584444
+      ],
+      [
+       37.041667,
+       127.664444
+      ],
+      [
+       37.036111,
+       127.664444
+      ],
+      [
+       36.720833,
+       126.770278
+      ]
+     ]
+    }
+   ],
+   "approx": true,
+   "upper": {
+    "ft": 18500,
+    "agl": false
+   },
+   "lower": {
+    "ft": 11500,
+    "agl": false
+   },
+   "vtext": "FL 185 / 11 500 ft AMSL",
+   "remarks": "Class D"
+  },
+  "CATA 1": {
+   "id": "CATA 1",
+   "name": "CATA 1 ULLEUNG ISLAND",
+   "type": "CATA",
+   "section": "ENR 5.3",
+   "geoms": [
+    {
+     "kind": "polygon",
+     "pts": [
+      [
+       38.417222,
+       130.166667
+      ],
+      [
+       38.4,
+       131.185556
+      ],
+      [
+       38.233333,
+       131.183333
+      ],
+      [
+       37.783333,
+       130.166667
+      ]
+     ]
+    }
+   ],
+   "approx": false,
+   "upper": {
+    "ft": 42000,
+    "agl": false
+   },
+   "lower": {
+    "ft": 8000,
+    "agl": false
+   },
+   "vtext": "FL 420 / 8 000 ft AMSL",
+   "remarks": "2100-1300 UTC"
+  },
+  "(UA 2)": {
+   "id": "(UA 2)",
+   "name": "(UA 2) GUSEONGSAN",
+   "type": "UA",
+   "section": "ENR 5.5",
+   "geoms": [
+    {
+     "kind": "circle",
+     "center": [
+      35.739167,
+      127.0075
+     ],
+     "radiusNm": 1
+    }
+   ],
+   "approx": false,
+   "upper": {
+    "ft": 500,
+    "agl": true
+   },
+   "lower": {
+    "ft": 0,
+    "agl": false
+   },
+   "vtext": "500 ft AGL / SFC",
+   "remarks": ""
+  },
+  "MOA 2H": {
+   "id": "MOA 2H",
+   "name": "MOA 2H",
+   "type": "MOA",
+   "section": "ENR 5.2",
+   "geoms": [
+    {
+     "kind": "polygon",
+     "pts": [
+      [
+       36.583333,
+       127.116667
+      ],
+      [
+       36.583333,
+       127.366667
+      ],
+      [
+       36.499722,
+       127.501944
+      ],
+      [
+       35.966667,
+       127.366667
+      ],
+      [
+       35.983333,
+       127.066667
+      ],
+      [
+       36.143333,
+       127.08
+      ],
+      [
+       36.383889,
+       127.106944
+      ],
+      [
+       36.443611,
+       127.105
+      ]
+     ]
+    }
+   ],
+   "approx": false,
+   "upper": {
+    "ft": 40000,
+    "agl": false
+   },
+   "lower": {
+    "ft": 10000,
+    "agl": false
+   },
+   "vtext": "FL400 / 10 000 ft AMSL",
+   "remarks": ""
+  }
+ },
+ "routes": {
+  "L512": {
+   "kind": "rnav",
+   "spec": "(RNAV2)",
+   "points": [
+    "TENAS",
+    "SABET",
+    "ANDOL(FIR BDRY)"
+   ],
+   "firstSeg": {
+    "from": 0,
+    "to": 1,
+    "track": "099°",
+    "trackRev": "279°",
+    "dist": 52.3,
+    "cop": null,
+    "upper": "UNL",
+    "lower": "FL 270",
+    "mea": "1 500 ft AMSL",
+    "moca": null,
+    "lateral": null,
+    "flFwd": "Odd",
+    "flRev": "Even",
+    "remark": "1",
+    "criticalDme": null,
+    "dmeGap": null,
+    "upperFt": null,
+    "lowerFt": 27000,
+    "meaFt": 1500
+   }
+  },
+  "A582": {
+   "kind": "conv",
+   "spec": "",
+   "points": [
+    "ANYANG VORTAC (SEL)",
+    "POLEG",
+    "SONGTAN VORTAC (SOT)",
+    "OSPOT",
+    "VASLI",
+    "MAKDU",
+    "BITUX",
+    "DALSEONG VORTAC (TGU)",
+    "KALOD",
+    "BUSAN VORTAC (PSN)",
+    "APELA"
+   ],
+   "firstSeg": {
+    "from": 0,
+    "to": 1,
+    "track": "174°",
+    "trackRev": "354°",
+    "dist": 12.4,
+    "cop": null,
+    "upper": "UNL",
+    "lower": "4 500 ft AMSL",
+    "mea": "3 400 ft AMSL",
+    "moca": null,
+    "lateral": "10",
+    "flFwd": "Odd",
+    "flRev": "Even",
+    "remark": "1",
+    "criticalDme": null,
+    "dmeGap": null,
+    "upperFt": null,
+    "lowerFt": 4500,
+    "meaFt": 3400
+   }
+  }
+ }
+}

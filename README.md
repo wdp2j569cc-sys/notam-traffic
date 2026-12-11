@@ -54,6 +54,12 @@
 
 판정·수집·알림 테스트: `node --test tests/*.test.mjs`
 
+eAIP 해석기는 실제 AIM Korea 원문(`tests/fixtures/eaip/<패키지>/`, 표만 남겨 줄인 것)으로도 검사합니다. 새 패키지를 녹화하려면:
+1. Actions → "eAIP 원문 녹화 (수동, 개발용)" 을 손으로 1회 실행 (예약 없음) → 원문이 `aip-raw` 브랜치에 올라감
+2. `git fetch origin aip-raw && mkdir raw && git archive FETCH_HEAD | tar -x -C raw`
+3. `node scripts/trim-aip-fixture.mjs raw <패키지>` — 줄인 결과가 원문과 똑같이 해석될 때만 저장하고, `expected.json`(개수·유형별 요약값·대표 공역/항로)도 씀
+4. `expected.json` 값이 원문과 맞는지 눈으로 확인 후 커밋. 다 쓴 `aip-raw` 브랜치는 지움
+
 ## 실시간 항공기 (📡)
 - 📡 버튼으로 켜고 끔. 기준(내 위치·지점·구역·경로) 주변 항공기를 10초마다 받아 지도(기수 방향·편명·고도, 최근 10분 항적)와 목록으로 표시
 - 근접 경보: 기준까지 수평 N NM(기본 5) 안 + 시험 고도 범위(±1,000ft, 없으면 10,000ft 이하) → 빨간 표시·알림·진동. 7500/7600/7700 스쿼크는 '비상'
@@ -84,9 +90,9 @@
 |---|---|
 | `index.html`, `app.js`, `lock.js`(잠금 화면), `secure-core.js`(금고·저장 키 선언·공유 링크), `notam.js`, `nearby-core.js`, `sections.js`, `feed.js`, `traffic-core.js`, `traffic.js`, `sw.js`, `manifest.webmanifest`, `icon*`, `vendor/leaflet` | 앱 (GitHub Pages) |
 | `scripts/collect.mjs` → `collection-run.mjs` (`fetch-notams.mjs`, `notify.mjs`) | NOTAM 수집 1회·푸시 알림 (Actions) |
-| `scripts/aip-update.mjs` → `aip-run.mjs` (`parse-aip.mjs`, `git-store.mjs`) | eAIP 항로·공역 갱신 1회 (Actions, 매주). `fetch-aip-raw.mjs`는 원문 HTML 저장용 개발 도구 |
+| `scripts/aip-update.mjs` → `aip-run.mjs` (`parse-aip.mjs`, `git-store.mjs`) | eAIP 항로·공역 갱신 1회 (Actions, 매주). `fetch-aip-raw.mjs`(원문 저장)·`trim-aip-fixture.mjs`(시험용으로 줄이기)는 개발 도구 |
 | `worker/traffic-worker.js` | Cloudflare Worker: 매시 NOTAM 수집 실행 요청(GH_TOKEN) + 실시간 항공기 중계. **자동 생성 파일** — `worker/relay.src.js`·`traffic-core.js`를 고친 뒤 `node scripts/build-worker.mjs` (시험이 낡은 파일을 잡아냄) |
-| `tests/` | 판정·수집·알림·항공기 시험 |
+| `tests/` | 판정·수집·알림·항공기 시험. `tests/fixtures/eaip/` 는 실제 eAIP 원문(줄인 것) |
 | 브랜치 `notam-data` / `aip-data` | 자동 수집 결과 (앱이 읽음) |
 
 ## 보안 메모
