@@ -1,6 +1,6 @@
 /* app.js — 내 주변 NOTAM 본체 (lock.js가 잠금 해제 후 불러옴) */
 'use strict';
-const APP_VER = 'v38';
+const APP_VER = 'v39';
 const VAPID_PUBLIC = SecureCore.push.VAPID_PUBLIC;
 const AIM_URL = 'https://aim.koca.go.kr';
 const AIP_TYPES = {
@@ -73,7 +73,7 @@ function zStr(ms, withDate = true) {
   const d = new Date(ms);
   return (withDate ? pad(d.getUTCDate()) + '/' : '') + pad(d.getUTCHours()) + pad(d.getUTCMinutes()) + 'Z';
 }
-const both = ms => `${kstStr(ms)} KST <span class="small">(${zStr(ms)})</span>`;
+const both = ms => `<span class="nw">${kstStr(ms)} KST</span> <span class="small nw">(${zStr(ms)})</span>`;
 function span(a, b) {
   const sameDay = kstStr(a).slice(0, 5) === kstStr(b).slice(0, 5);
   return `${kstStr(a)}–${sameDay ? kstStr(b, false) : kstStr(b)} KST <span class="small">(${zStr(a)}–${zStr(b, !sameDay)})</span>`;
@@ -199,6 +199,8 @@ function card(x, key) {
 }
 
 let lastCounts = { main: 0, noWin: 0 };
+// 카드는 처음 50장만 그린다(수백 건이면 오래된 아이폰에서 버벅임). 지도에는 전부 표시
+let listLimit = 50;
 function render() {
   lastCounts = { main: 0, noWin: 0 };
   const [from, to] = windowRange();
@@ -245,8 +247,10 @@ function render() {
     (newCnt ? ` · <span style="color:#b388ff">신규·변경 <b>${newCnt}</b></span>` : '') +
     (base ? ` <span class="small">(기준 ${kstStr(new Date(base.t).getTime())} KST)</span>` : '') +
     (state.onlyUnchecked ? ' · <span class="warn">미확인만</span>' : '') + (state.op ? ` · <b>수행 모드</b>(운용 중·3시간 내 시작${opHidden ? `, 나중 운용 ${opHidden}건 숨김` : ''})` : '');
-  $('list').innerHTML = shown.length ? shown.map(x => card(x, 'm' + main.indexOf(x))).join('')
-    : `<div class="empty">${main.length ? '모든 항목을 확인했습니다.' : `조건(${KIND_KO[ref.kind]} ±${state.radius} NM, 선택 시간, 고도)에 맞는 NOTAM이 없습니다.`}<br><span class="small">수집 대상 ${state.data ? (state.data.locations || []).length : 0}개 위치지시자 기준</span></div>`;
+  const page = state.printing ? shown : shown.slice(0, listLimit), rest = shown.length - page.length;
+  $('list').innerHTML = shown.length ? page.map(x => card(x, 'm' + main.indexOf(x))).join('') +
+      (rest ? `<button id="more" onclick="listLimit += 100; render()">더 보기 (남은 ${rest}건)</button>` : '')
+    : `<div class="empty">${main.length ? '모든 항목을 확인했습니다.' : `조건(${state.mode === 'ref' ? KIND_KO[ref.kind] : '내 위치'} ±${state.radius} NM, 선택 시간, 고도)에 맞는 NOTAM이 없습니다.`}<br><span class="small">수집 대상 ${state.data ? (state.data.locations || []).length : 0}개 위치지시자 기준</span></div>`;
   section('noWin', noWin, '선택 시간대에 운용하지 않는 NOTAM (D항목 기준)', 'n');
   section('altOut', altOut, '시험 고도 범위 밖 NOTAM', 'a');
   section('wide', wide, '광역 NOTAM (FIR·레이더 범위 등)', 'w');
@@ -282,7 +286,7 @@ function renderFresh() {
   if (f.failed.length) {
     el.className = 'lv2';
     const since = f.oldestLastOk ? `마지막 정상 수집 ${kstStr(f.oldestLastOk)} KST(${ago(new Date(f.oldestLastOk).toISOString())})` : '마지막 정상 수집 시각 모름';
-    el.innerHTML = `⚠︎ 최근 수집에서 <b>${esc(f.failed.slice(0, 4).join(', '))}${f.failed.length > 4 ? ` 외 ${f.failed.length - 4}곳` : ''}</b>의 NOTAM을 받지 못했습니다. 이 위치는 이전 수집본(${f.reused}건, ${since})을 표시 중이며 그 뒤 새로 나오거나 취소된 것이 빠져 있을 수 있습니다. 비행 전 ${aim}에서 확인하세요.` + (f.ageMin > 90 ? ` (데이터 ${ago(state.data.updated)})` : '');
+    el.innerHTML = `⚠︎ 최근 수집에서 <b>${esc(f.failed.slice(0, 4).join(', '))}${f.failed.length > 4 ? ` 외 ${f.failed.length - 4}곳` : ''}</b>의 NOTAM을 받지 못했습니다. ${f.reused ? `이 위치는 이전 수집본(${f.reused}건, ${since})을 표시 중이며 그 뒤 새로 나오거나 취소된 것이 빠져 있을 수 있습니다.` : '이 위치의 NOTAM은 목록에 <b>없습니다</b>(대신 보여 줄 이전 수집본도 없음).'} 비행 전 ${aim}에서 확인하세요.` + (f.ageMin > 90 ? ` (데이터 ${ago(state.data.updated)})` : '');
     return;
   }
   if (f.level === 2) { el.className = 'lv2'; el.innerHTML = `⚠︎ 데이터가 ${ago(state.data.updated)} 것입니다. 이후 발행·취소분이 빠져 있을 수 있습니다. 비행 전 ${aim}에서 최종 확인하세요.`; }
@@ -414,6 +418,7 @@ function focusMap(key) {
   map.fitBounds(fg.getBounds(), { paddingTopLeft: [20, 150], paddingBottomRight: [20, 20], maxZoom: 13, animate: false });
 }
 function showCard(key) {
+  if (!$('c-' + key) && /^m\d+$/.test(key)) { listLimit = Math.max(listLimit, +key.slice(1) + 50); render(); }   // 아직 안 그린 카드
   const el = $('c-' + key); if (!el) return;
   document.querySelectorAll('.card.focus').forEach(c => c.classList.remove('focus'));
   el.classList.add('focus');
@@ -812,7 +817,7 @@ function renderAip(ref, af) {
   if (!ref) { box.hidden = true; return; }
   if (!state.aip) {
     box.hidden = false; box.open = true;
-    $('aipSum').innerHTML = '🛩 항로·고정 공역: <span class="warn">데이터 없음</span>';
+    $('aipSum').innerHTML = '<span>🛩 항로·고정 공역: <span class="warn">데이터 없음</span></span>';
     $('aipList').innerHTML = `<div class="warn" style="padding:6px 2px">항로·고정 공역 데이터를 불러오지 못했습니다${state.aipErr ? ` (${esc(state.aipErr)})` : ''}. 금지·제한·위험구역 등은 AIP ENR 5로 직접 확인하세요.</div>`;
     return;
   }
@@ -828,7 +833,7 @@ function renderAip(ref, af) {
   const old = FEED.assess('aip', state.aip, Date.now()).stale;
   const meta = `<div class="small" style="padding:4px 2px">${old ? '<span class="warn">⚠︎ </span>' : ''}eAIP ${esc(state.aip.package || '?')}${state.aip.effective ? ` (발효 ${esc(state.aip.effective)})` : ''} · 데이터 생성 ${isFinite(genMs) ? ago(state.aip.generated) : '?'}` +
     (old ? ' — <span class="warn">새 AIRAC 개정이 나왔을 수 있습니다. 최신 AIP 개정을 직접 확인하고 앱 파일을 갱신하세요.</span>' : '') + (state.aipErr ? ` · <span class="warn">최신본 받기 실패(${esc(state.aipErr)})</span>` : '') + '</div>';
-  $('aipSum').innerHTML = t + (old ? ' <span class="warn">⚠︎</span>' : ''); $('aipTitle').innerHTML = t;
+  $('aipSum').innerHTML = `<span>${t}${old ? ' <span class="warn">⚠︎</span>' : ''}</span>`; $('aipTitle').innerHTML = t;
   if (!list.length) { $('aipList').innerHTML = meta + '<div class="small" style="padding:6px 2px">기준 범위 안에 항로·고정 공역이 없습니다.</div>'; return; }
   aipRowSeg = {};
   list.forEach(x => { if (x.kind === 'route') aipRowSeg[x.type + '|' + x.id] = { r: x.item, sg: x.seg }; });
@@ -937,7 +942,7 @@ function renderTraffic() {
   if (go) go.onclick = e => { e.preventDefault(); $('condBox').open = true; $('relayHelp').open = true; $('relayUrl').scrollIntoView({ behavior: 'smooth', block: 'center' }); };
   const list = trafficNowOk() ? snap.aircraft : [];
   const nAlert = list.filter(a => a.alert).length, nEm = list.filter(a => a.emergency).length;
-  $('trafSum').innerHTML = `📡 주변 항공기 ${list.length}대` + (nAlert ? ` · <span style="color:var(--red)">근접 ${nAlert}</span>` : '') + (nEm ? ` · <span style="color:#e040fb">비상 ${nEm}</span>` : '');
+  $('trafSum').innerHTML = `<span>📡 주변 항공기 ${list.length}대` + (nAlert ? ` · <span style="color:var(--red)">근접 ${nAlert}</span>` : '') + (nEm ? ` · <span style="color:#e040fb">비상 ${nEm}</span>` : '') + '</span>';   // summary는 flex라 감싸야 띄어쓰기가 남음
   $('trafList').innerHTML = list.slice(0, 40).map(a => `<div class="acrow${a.alert || a.emergency ? ' alert' : ''}" data-h="${esc(a.hex)}">
       <div><span class="t">${esc(a.flight || a.reg || a.hex.toUpperCase())}</span> <span class="small">${esc(a.type || '')}${a.reg && a.flight ? ' ' + esc(a.reg) : ''}</span>${a.emergency ? ` <b style="color:#e040fb">${esc(a.emergency)}</b>` : ''}
       <br><span class="small">${altTxt(a)}${a.gs != null ? ' · ' + Math.round(a.gs) + 'kt' : ''}${a.vr != null && Math.abs(a.vr) > 300 ? (a.vr > 0 ? ' ↑' : ' ↓') : ''}${a.alert ? ' · <b style="color:var(--red)">근접</b>' : a.altIn === false && !a.ground ? ' · 고도 밖' : ''}</span></div>

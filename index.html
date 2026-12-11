@@ -73,7 +73,8 @@ main { padding:10px max(14px, env(safe-area-inset-right)) 40px max(14px, env(saf
 .b-agl { background:transparent; border:1px solid var(--dim); color:var(--dim); }
 .meta { color:var(--dim); font-size:.82em; margin:4px 0; }
 .meta b { color:var(--fg); font-weight:600; }
-.txt { white-space:pre-wrap; font-family: ui-monospace, Menlo, monospace; font-size:.82em; margin-top:6px; }
+.txt { white-space:pre-wrap; overflow-wrap:anywhere; font-family: ui-monospace, Menlo, monospace; font-size:.82em; margin-top:6px; } /* 띄어쓰기 없는 좌표·URL도 카드 안에서 줄바꿈 */
+.meta, .rp-rem, #fresh, .aiprow, .acrow { overflow-wrap:anywhere; }
 .txt.clip { max-height:5.6em; overflow:hidden; -webkit-mask-image:linear-gradient(#000 60%, transparent); }
 .foot { display:flex; justify-content:flex-end; margin-top:6px; }
 .foot button { min-height:38px; font-size:14px; }
@@ -135,7 +136,7 @@ textarea { width:100%; min-height:110px; background:var(--bg); color:var(--fg); 
 .leaflet-control-layers input { min-height:0; width:18px; height:18px; margin:0 6px 0 0; vertical-align:middle; }
 #printHead { display:none; }
 #mapBtn, #trafficBtn { padding:0 9px; min-width:42px; }
-#locBtn, #refBtn { min-width:0; padding:0 8px; }
+#locBtn, #refBtn { min-width:max-content; padding:0 8px; }
 #radius { padding:0 4px; }
 #fresh.lv1 .cat { color:#f5c451; } #fresh input { background:#1b1600; color:#fff; }
 .acicon { background:none; border:0; }
@@ -166,6 +167,8 @@ body.op .plan-only { display:none !important; }
   .card.done { opacity:1; }
 }
 .sect-title { display:none; }
+.nw { white-space:nowrap; }
+#more { width:100%; margin:2px 0 10px; }
 .pwm { margin:2px 0 8px; } .pwm i { display:block; height:5px; border-radius:3px; width:0; transition:width .2s; }
 .pwm span { display:block; font-size:12.5px; color:var(--dim); margin-top:3px; }
 </style>
