@@ -1,0 +1,33 @@
+name: eAIP 원문 녹화 (수동, 개발용)
+
+# 테스트 fixture(tests/fixtures/eaip)를 새로 만들 때만 손으로 1회 실행한다. 예약·반복 없음.
+# 현행 패키지의 ENR 장 HTML을 aip-raw 브랜치에 강제 푸시한다. 가져간 뒤 브랜치는 지워도 된다.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: aip-fixture
+  cancel-in-progress: false
+
+jobs:
+  record:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: 원문 받기
+        run: node scripts/fetch-aip-raw.mjs raw | tee raw-log.txt
+      - name: aip-raw 브랜치에 푸시
+        run: |
+          cd raw
+          tail -1 ../raw-log.txt > PACKAGE.txt
+          git init -q -b aip-raw
+          git -c user.name=github-actions -c user.email=actions@github.com add -A
+          git -c user.name=github-actions -c user.email=actions@github.com commit -qm "eAIP raw $(cat PACKAGE.txt)"
+          git push -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" aip-raw
