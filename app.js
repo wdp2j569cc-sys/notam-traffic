@@ -1,6 +1,6 @@
 /* app.js — 내 주변 NOTAM 본체 (lock.js가 잠금 해제 후 불러옴) */
 'use strict';
-const APP_VER = 'v37';
+const APP_VER = 'v38';
 const VAPID_PUBLIC = SecureCore.push.VAPID_PUBLIC;
 const AIM_URL = 'https://aim.koca.go.kr';
 const AIP_TYPES = {

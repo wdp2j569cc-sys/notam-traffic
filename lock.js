@@ -37,12 +37,13 @@ function lockMain() {
   // ───────── 잠금 화면 ─────────
   const css = `
   #lock { position:fixed; inset:0; z-index:5000; background:#0f1419; color:#e6edf3; display:flex; align-items:center; justify-content:center;
-    padding:calc(20px + env(safe-area-inset-top)) 20px 20px; font:16px/1.5 -apple-system, system-ui, sans-serif; }
+    padding:calc(20px + env(safe-area-inset-top)) 20px calc(20px + env(safe-area-inset-bottom)); font:16px/1.5 -apple-system, system-ui, sans-serif; }
   #lock .box { width:100%; max-width:360px; }
   #lock h2 { margin:0 0 6px; font-size:22px; } #lock p { color:#8b98a5; font-size:14px; margin:6px 0 14px; }
   #lock input { width:100%; min-height:48px; border-radius:10px; border:1px solid #2a333d; background:#1a2129; color:#e6edf3; font-size:18px; padding:0 12px; margin-bottom:10px; }
   #lock button { width:100%; min-height:48px; border-radius:10px; border:0; background:#4da3ff; color:#fff; font-size:17px; font-weight:600; }
   #lock button:disabled { opacity:.5; }
+  #lock button { touch-action:manipulation; -webkit-user-select:none; user-select:none; } #lock button:active:not(:disabled) { filter:brightness(1.2); }
   #lock .link { background:none; color:#8b98a5; font-weight:400; font-size:14px; margin-top:18px; min-height:36px; }
   #lock .err { color:#ff6b6b; min-height:22px; font-size:14px; }
   .pwm { margin:-4px 0 10px; } .pwm i { display:block; height:5px; border-radius:3px; width:0; transition:width .2s; }
