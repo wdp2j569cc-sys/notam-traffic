@@ -1,6 +1,6 @@
 /* app.js — 내 주변 NOTAM 본체 (lock.js가 잠금 해제 후 불러옴) */
 'use strict';
-const APP_VER = 'v39';
+const APP_VER = 'v40';
 const VAPID_PUBLIC = SecureCore.push.VAPID_PUBLIC;
 const AIM_URL = 'https://aim.koca.go.kr';
 const AIP_TYPES = {
@@ -28,7 +28,9 @@ const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&a
 
 // 데이터 받기·검사·신선도는 feed.js. 여기서는 오류 코드 → 한국어 문구만
 const FEED_ENV = { fetch: (...a) => fetch(...a), cache: { get: k => store.get(k, null), set: (k, v) => store.set(k, v) }, now: () => Date.now(),
-  location, online: () => navigator.onLine !== false };
+  location, online: () => navigator.onLine !== false,
+  // GitHub에서 못 받으면 중계 서버(Cloudflare)가 보관한 사본을 받음 (중계 서버 주소를 넣었을 때만)
+  backupUrl: kind => state.relayUrl ? `${state.relayUrl.replace(/\/+$/, '')}/${kind === 'aip' ? 'aip' : 'notams'}.json` : null };
 const ERR_KO = { offline: '오프라인', network: '네트워크 오류', timeout: '시간 초과', 'http-404': '데이터 없음', http: '서버 응답 오류',
   'bad-file': '데이터 파일 오류', older: '받은 데이터가 더 오래됨(캐시)', 'no-url': '데이터 주소 없음 — GitHub Pages 주소로 열어 주세요' };
 const dataUrl = () => FEED.urlFor('notams', location);
@@ -207,7 +209,7 @@ function render() {
   const now = Date.now();
   keyMap = {};
   const st = [];
-  if (state.data) st.push(`데이터 ${ago(state.data.updated)} · ${state.data.notams.length}건`);
+  if (state.data) st.push(`데이터 ${ago(state.data.updated)} · ${state.data.notams.length}건${state.dataVia === 'backup' ? ' · <span class="warn">예비 서버(Cloudflare) 사본</span>' : ''}`);
   if (state.fetchErr) st.push(`<span class="warn">갱신 실패(${esc(state.fetchErr)})${state.data ? ' — 저장된 데이터 표시' : ''}</span>`);
   const rl = refLabel(); if (rl) st.push(rl);
   st.push(`시간 ${span(from, to)}`);
@@ -986,6 +988,7 @@ async function loadData(manual) {
   // 저장 공간 부족으로 캐시가 낡았어도 화면의 더 새 데이터를 되돌리지 않음
   if (r.data && (!state.data || !(new Date(r.data.updated) < new Date(state.data.updated)))) state.data = r.data;
   state.fetchErr = r.error ? ERR_KO[r.error] || r.error : null;
+  if (r.via && !r.error) state.dataVia = r.via;   // 거부된(더 오래된) 사본이면 표시를 바꾸지 않음
   if (!r.error && state.data && !state.baseline) setBaseline();
   if (btn) { btn.disabled = false; btn.textContent = '🔄'; }
   renderInfo(); render(); checkPushStatus();

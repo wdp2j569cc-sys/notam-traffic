@@ -102,3 +102,22 @@ test('형식 검사는 수집 스크립트와 공유 — 빈 목록·시각 이�
   assert.deepEqual(F.check('notams', { updated: 'x', notams: [] }).problems, ['notams 비었음', 'updated 시각 이상']);
   assert.equal(F.check('aip', { generated: iso(T), routes: [], airspaces: [1] }).ok, false);
 });
+
+test('예비 경로: GitHub 실패 때만 중계 서버 사본을 받음 (via), 오프라인이면 시도 안 함, 둘 다 실패면 기본 주소 오류', async () => {
+  const B = 'https://relay.example/notams.json', calls = [];
+  const backupUrl = k => (k === 'aip' ? 'https://relay.example/aip.json' : B);
+  const f = ok => async u => { calls.push(u.split('?')[0]); if (u.startsWith(B)) return ok ? json(file(8)) : { ok: false, status: 503 }; return { ok: false, status: 500 }; };
+  let s = await F.refresh('notams', env(f(true), mem(), { backupUrl }));
+  assert.deepEqual([s.error, s.via, s.url, s.data.notams], [null, 'backup', B, ['x']]);
+  assert.equal(calls.length, 2);
+  calls.length = 0;
+  s = await F.refresh('notams', env(async u => { calls.push(u); return json(file(3)); }, mem(), { backupUrl }));
+  assert.deepEqual([s.via, calls.length], ['primary', 1]);                 // 정상이면 예비 주소를 부르지 않음
+  s = await F.refresh('notams', env(f(false), mem(), { backupUrl }));
+  assert.deepEqual([s.error, s.via, s.data], ['http', null, null]);
+  calls.length = 0;
+  s = await F.refresh('notams', env(f(true), mem(), { backupUrl, online: () => false }));
+  assert.equal(s.error, 'offline'); assert.ok(!calls.includes(B));
+  s = await F.refresh('notams', env(async () => json({ notams: [] }), mem(), { backupUrl: () => null }));
+  assert.deepEqual([s.error, s.via], ['bad-file', null]);                  // 예비 주소가 없으면 예전과 같음
+});

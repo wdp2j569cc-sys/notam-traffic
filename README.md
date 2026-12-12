@@ -77,6 +77,12 @@ eAIP 해석기는 실제 AIM Korea 원문(`tests/fixtures/eaip/<패키지>/`, �
 3. (선택) OpenSky 계정의 API client를 `OPENSKY_CLIENT_ID`·`OPENSKY_CLIENT_SECRET` Secret으로 추가
 4. 앱 ⚙︎ 고도·표시 조건 → **중계 서버 주소**에 `https://<이름>.<계정>.workers.dev` 입력 — 이후 중계 서버를 먼저 사용
 
+
+### 보관·예비 경로 (중계 서버에 KV `NOTAM_KV` 연결 + 예약 실행 `30 * * * *` 추가 시)
+- 매시 30분에 GitHub의 `notams.json`·`aip.json`을 받아 앱과 같은 형식 검사를 통과하면 KV에 최신본과 압축 기록본을 저장 (바뀌지 않았으면 저장 안 함, GitHub Actions는 건드리지 않음). NOTAM 기록은 400일 보관
+- 앱은 GitHub에서 받지 못할 때만 중계 서버의 `/notams.json`·`/aip.json` 사본을 받음 (상태 줄에 "예비 서버(Cloudflare) 사본" 표시). 저장본보다 오래된 사본은 쓰지 않음
+- 기록 조회: `/archive?kind=notams&date=2026-12-12` (그날 보관 시각 목록), `/archive/notams/2026-12-12T02:05:31Z` (그 사본). 보관 상태는 `/status`의 `archive`
+
 ## 신뢰성 장치 (요약)
 - **수집**: 요청 30초·회차 8분 제한, 페이지 끝까지 받았는지 확인, 위치별로 직전 대비 급감(0건·절반 미만)이면 실패로 보고 직전 수집본 유지 → 앱에 위치·마지막 정상 수집 시각 경고
 - **실행 방식**: 매시 Cloudflare가 1회 실행 요청(GitHub 무료 예약은 7~15시간씩 밀림) + GitHub 예비 예약 3시간마다, 한 번에 한 번만 수집 (스스로 다음 실행을 시작하거나 몇 시간씩 반복하지 않음 — 과거 상시 반복으로 계정이 제한된 적 있음, 다시 넣지 말 것)
@@ -93,7 +99,7 @@ eAIP 해석기는 실제 AIM Korea 원문(`tests/fixtures/eaip/<패키지>/`, �
 | `index.html`, `app.js`, `lock.js`(잠금 화면), `secure-core.js`(금고·저장 키 선언·공유 링크), `notam.js`, `nearby-core.js`, `sections.js`, `feed.js`, `traffic-core.js`, `traffic.js`, `sw.js`, `manifest.webmanifest`, `icon*`, `vendor/leaflet` | 앱 (GitHub Pages) |
 | `scripts/collect.mjs` → `collection-run.mjs` (`fetch-notams.mjs`, `notify.mjs`) | NOTAM 수집 1회·푸시 알림 (Actions) |
 | `scripts/aip-update.mjs` → `aip-run.mjs` (`parse-aip.mjs`, `git-store.mjs`) | eAIP 항로·공역 갱신 1회 (Actions, 매주). `fetch-aip-raw.mjs`(원문 저장)·`trim-aip-fixture.mjs`(시험용으로 줄이기)는 개발 도구 |
-| `worker/traffic-worker.js` | Cloudflare Worker: 매시 NOTAM 수집 실행 요청(GH_TOKEN) + 실시간 항공기 중계. **자동 생성 파일** — `worker/relay.src.js`·`traffic-core.js`를 고친 뒤 `node scripts/build-worker.mjs` (시험이 낡은 파일을 잡아냄) |
+| `worker/traffic-worker.js` | Cloudflare Worker: 매시 NOTAM 수집 실행 요청(GH_TOKEN) + 실시간 항공기 중계 + 매시 30분 수집본 보관(KV). **자동 생성 파일** — `worker/relay.src.js`·`traffic-core.js`·`feed.js`를 고친 뒤 `node scripts/build-worker.mjs` (시험이 낡은 파일을 잡아냄) |
 | `tests/` | 판정·수집·알림·항공기 시험. `tests/fixtures/eaip/` 는 실제 eAIP 원문(줄인 것) |
 | 브랜치 `notam-data` / `aip-data` | 자동 수집 결과 (앱이 읽음) |
 

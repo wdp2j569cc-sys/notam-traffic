@@ -50,8 +50,9 @@
   const errCode = e => e.code || (e.name === 'AbortError' ? 'timeout' : e instanceof SyntaxError || /JSON|Unexpected/i.test(e.message) ? 'bad-file' : 'network');
 
   /**
-   * env = {fetch, cache:{get(k), set(k,v)}, now:()=>ms, location:{hostname,pathname,search}, online?:()=>bool, timeoutMs?}
-   * → {kind, data|null, changed, error|null, url}
+   * env = {fetch, cache:{get(k), set(k,v)}, now:()=>ms, location:{hostname,pathname,search}, online?:()=>bool, timeoutMs?,
+   *        backupUrl?: kind => url|null}   ← 예비 주소(Cloudflare 중계 서버 보관본). 기본 주소가 실패했을 때만 씀
+   * → {kind, data|null, changed, error|null, url, via:'primary'|'backup'|null}
    */
   async function refresh(kind, env) {
     const k = KINDS[kind];
@@ -59,28 +60,38 @@
     let prev = null;
     try { prev = env.cache.get(k.cacheKey) || null; } catch (e) { prev = null; }
     const url = urlFor(kind, env.location || {});
-    const out = (data, changed, error) => ({ kind, data, changed, error, url });
-    if (!url) return out(prev, false, 'no-url');
-    const ac = new AbortController(), t = setTimeout(() => ac.abort(), env.timeoutMs || 15000);
-    try {
-      const r = await env.fetch(url + (url.includes('?') ? '&' : '?') + 't=' + Math.floor(now / k.bustMs), { cache: 'no-store', signal: ac.signal });
-      if (!r.ok) throw Object.assign(new Error('HTTP ' + r.status), { code: r.status === 404 ? 'http-404' : 'http' });
-      const raw = await r.json();
-      if (!check(kind, raw).ok) throw Object.assign(new Error('형식'), { code: 'bad-file' });
-      const d = normalize(kind, raw);
-      if (kind === 'notams') {
-        if (prev && okTime(prev.updated) && new Date(d.updated) < new Date(prev.updated)) return out(prev, false, 'older');
-        const changed = !prev || prev.updated !== d.updated;
-        save(env, k.cacheKey, d);
-        return out(d, changed, null);
-      }
-      if (prev && prev.generated === d.generated) return out(prev, false, null);
-      save(env, k.cacheKey, d);
-      return out(d, true, null);
-    } catch (e) {
+    let backup = null;
+    try { backup = env.backupUrl ? env.backupUrl(kind) || null : null; } catch (e) { backup = null; }
+    const out = (data, changed, error, via = null, u = url) => ({ kind, data, changed, error, url: u, via });
+    if (!url && !backup) return out(prev, false, 'no-url');
+    const get = async u => {
+      const ac = new AbortController(), t = setTimeout(() => ac.abort(), env.timeoutMs || 15000);
+      try {
+        const r = await env.fetch(u + (u.includes('?') ? '&' : '?') + 't=' + Math.floor(now / k.bustMs), { cache: 'no-store', signal: ac.signal });
+        if (!r.ok) throw Object.assign(new Error('HTTP ' + r.status), { code: r.status === 404 ? 'http-404' : 'http' });
+        const raw = await r.json();
+        if (!check(kind, raw).ok) throw Object.assign(new Error('형식'), { code: 'bad-file' });
+        return normalize(kind, raw);
+      } finally { clearTimeout(t); }
+    };
+    let d = null, via = null, err = null, used = url;
+    if (url) { try { d = await get(url); via = 'primary'; } catch (e) { err = e; } }
+    if (!d && backup && !(env.online && env.online() === false)) {
+      try { d = await get(backup); via = 'backup'; used = backup; } catch (e) { err = err || e; }
+    }
+    if (!d) {
       const offline = env.online && env.online() === false;
-      return out(prev, false, offline ? 'offline' : errCode(e));
-    } finally { clearTimeout(t); }
+      return out(prev, false, offline ? 'offline' : url ? errCode(err) : 'no-url');
+    }
+    if (kind === 'notams') {
+      if (prev && okTime(prev.updated) && new Date(d.updated) < new Date(prev.updated)) return out(prev, false, 'older', via, used);
+      const changed = !prev || prev.updated !== d.updated;
+      save(env, k.cacheKey, d);
+      return out(d, changed, null, via, used);
+    }
+    if (prev && prev.generated === d.generated) return out(prev, false, null, via, used);
+    save(env, k.cacheKey, d);
+    return out(d, true, null, via, used);
   }
   function save(env, key, d) { try { env.cache.set(key, d); } catch (e) { /* 저장 공간 부족이어도 받기는 성공 */ } }
 

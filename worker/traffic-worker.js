@@ -1,4 +1,4 @@
-// ⚠︎ 자동 생성 파일 — 직접 고치지 마세요. worker/relay.src.js·traffic-core.js 를 고친 뒤 node scripts/build-worker.mjs
+// ⚠︎ 자동 생성 파일 — 직접 고치지 마세요. worker/relay.src.js·traffic-core.js·feed.js 를 고친 뒤 node scripts/build-worker.mjs
 /**
  * 실시간 항공기 중계 서버 (Cloudflare Workers 무료 플랜) — worker/traffic-worker.js 하나를 그대로 붙여넣으면 됩니다.
  * (이 원본 worker/relay.src.js 에 traffic-core.js 를 끼워 넣어 scripts/build-worker.mjs 가 생성)
@@ -9,9 +9,16 @@
  * GET /traffic?lat=36.5&lon=127.2&r=25
  *   → 200 { aircraft:[{hex, flight, reg, type, lat, lon, alt, ground, gs, track, vr, squawk, src}], source, errors, time }
  *   → 502 { error, errors }   모든 소스가 실패하면 (빈 목록을 '항공기 없음'으로 오해하지 않도록 오류로 돌려줌)
- * GET /  (또는 /status) → 상태 확인 + NOTAM 수집 예약 상태
+ * GET /  (또는 /status) → 상태 확인 + NOTAM 수집 예약 상태 + 보관 상태
+ * GET /notams.json, /aip.json → 보관한 최신 사본 (앱이 GitHub에서 못 받을 때 쓰는 예비 경로)
+ * GET /archive?kind=notams&date=2026-12-12 → 그날 보관한 사본 시각 목록
+ * GET /archive/notams/<시각> (또는 /archive/aip/<시각>) → 그 사본
  *
- * NOTAM 수집 정시 실행(선택): Cloudflare 예약 실행(Cron, 예: 0 * * * *)이 올 때마다
+ * 보관(KV NOTAM_KV 필요): 매시 30분 예약 실행(Cron 30 * * * *)마다 GitHub의 notams.json·aip.json을 받아
+ *   앱과 같은 형식 검사(feed.js)를 통과하면 최신본과 압축한 기록본을 저장. 바뀌지 않았으면 저장하지 않음.
+ *   기록본: notams 400일 보관, aip는 계속 보관 (KV 무료 한도 1GB 안)
+ *
+ * NOTAM 수집 정시 실행(선택): Cloudflare 예약 실행(Cron 0 * * * *)이 올 때마다
  *   GitHub Actions의 'NOTAM 자동 수집'(notam-fetch.yml)을 1회 실행 요청만 함 (재시도·반복 없음).
  *   GitHub 무료 예약 실행이 몇 시간씩 밀리는 문제를 피하기 위함.
  *   필요: Secret GH_TOKEN — GitHub fine-grained 토큰(이 저장소만, Actions: Read and write)
@@ -33,6 +40,11 @@ let runsCache = null;
 
 export default {
   async scheduled(event, env = {}, ctx = {}) {
+    if (event && event.cron === ARCHIVE_CRON) {   // 매시 30분: 보관만 (GitHub Actions는 건드리지 않음)
+      const a = archiveData(env);
+      if (ctx.waitUntil) ctx.waitUntil(a); else await a;
+      return;
+    }
     // 예약 주기를 실수로 짧게(예: 매분) 넣어도 50분에 한 번만 요청 → Actions 연속 사용 방지
     const p = loadDispatch(env).then(last => {
       if (last && last.ok && Date.now() - Date.parse(last.at) < MIN_GAP_MS) return last;
@@ -54,11 +66,14 @@ export default {
     if (req.method !== 'GET') return json({ error: 'GET만 허용' }, 405, cors);
     const url = new URL(req.url);
     if (url.pathname === '/' || url.pathname === '/status') {
-      return json({ ok: true, service: 'notam-traffic relay', endpoints: ['/traffic', '/status'], allowedOrigins: allowed, collect: await collectStatus(env) }, 200, cors);
+      return json({ ok: true, service: 'notam-traffic relay', endpoints: ['/traffic', '/status', '/notams.json', '/aip.json', '/archive'], allowedOrigins: allowed,
+        collect: await collectStatus(env), archive: await loadArchiveState(env) }, 200, cors);
     }
-    if (url.pathname !== '/traffic') return json({ error: 'not found' }, 404, cors);
     // 다른 사이트가 이 중계 서버를 쓰지 못하게 (주소창에서 직접 열어 보는 시험은 허용)
     if (origin && !okOrigin) return json({ error: '허용되지 않은 출처: ' + origin }, 403, cors);
+    if (url.pathname === '/notams.json' || url.pathname === '/aip.json') return serveLatest(env, url.pathname.slice(1, -5), cors);
+    if (url.pathname === '/archive' || url.pathname.startsWith('/archive/')) return serveArchive(env, url, cors);
+    if (url.pathname !== '/traffic') return json({ error: 'not found' }, 404, cors);
     let q;
     try { q = params(url); } catch (e) { return json({ error: e.message }, 400, cors); }
 
@@ -92,6 +107,128 @@ function params(url) {
   };
   return { lat: num('lat', -90, 90), lon: num('lon', -180, 180), r: Math.round(num('r', 1, 250, '25')) };
 }
+// ───────── 데이터 형식 검사: feed.js(앱과 같은 코드)를 그대로 끼워 넣음 ─────────
+// ── feed.js 시작 ──
+/* feed.js — 자동 수집 데이터(notams.json·aip.json) 받기·검사·신선도 판정 (브라우저·Node 공용, DOM 없음)
+ * FEED.refresh(kind, env) → Snapshot   받기 + 형식 검사 + 더 오래된 파일 거부 + 캐시 저장. 실패해도 저장본을 돌려줌(거부 안 함)
+ * FEED.assess(kind, data, now) → 상태   신선도(순수 함수, 렌더마다)
+ * FEED.check(kind, data) → {ok, problems}   형식 검사 (수집 스크립트도 저장 전에 같은 검사를 씀)
+ * 오류는 코드('offline'|'network'|'timeout'|'http-404'|'http'|'bad-file'|'older'|'no-url'), 한국어 문구는 앱이 정함
+ */
+(function (root) {
+  'use strict';
+  const KINDS = {
+    notams: { branch: 'notam-data', file: 'notams.json', cacheKey: 'nn_data', bustMs: 60e3 },
+    aip: { branch: 'aip-data', file: 'aip.json', cacheKey: 'nn_aip', bustMs: 300e3 }
+  };
+  const okTime = t => t != null && isFinite(new Date(t).getTime());
+
+  function check(kind, d) {
+    const p = [];
+    if (!d || typeof d !== 'object') return { ok: false, problems: ['객체 아님'] };
+    if (kind === 'notams') {
+      if (!Array.isArray(d.notams) || !d.notams.length) p.push('notams 비었음');
+      if (!okTime(d.updated)) p.push('updated 시각 이상');
+    } else if (kind === 'aip') {
+      if (!Array.isArray(d.routes) || !d.routes.length) p.push('routes 비었음');
+      if (!Array.isArray(d.airspaces) || !d.airspaces.length) p.push('airspaces 비었음');
+      if (!okTime(d.generated)) p.push('generated 시각 이상');
+    } else p.push('알 수 없는 종류: ' + kind);
+    return { ok: !p.length, problems: p };
+  }
+
+  /** 앱이 쓰는 형태로 (수집본의 failedLocations → failed 등). aip는 그대로 */
+  function normalize(kind, d) {
+    if (kind !== 'notams') return d;
+    return { updated: d.updated, source: d.source, locations: d.locations, notams: d.notams,
+      failed: Array.isArray(d.failedLocations) ? d.failedLocations : Array.isArray(d.failed) ? d.failed : [], reused: d.reused || 0,
+      locStatus: d.locStatus || null, push: d.push || null };
+  }
+
+  /** 데이터 주소. ?data= 는 같은 사이트 안의 상대 경로만(다른 출처의 가짜 목록으로 바꿔치기 방지, notams만) */
+  function urlFor(kind, loc) {
+    const k = KINDS[kind];
+    if (kind === 'notams') {
+      const custom = new URLSearchParams(loc.search || '').get('data');
+      if (custom && /^[\w./-]+$/.test(custom) && !custom.includes('..') && !custom.startsWith('/')) return custom;
+    }
+    const h = loc.hostname || '', seg = String(loc.pathname || '').split('/').filter(Boolean)[0];
+    if (h.endsWith('.github.io') && seg) return `https://raw.githubusercontent.com/${h.split('.')[0]}/${seg}/${k.branch}/${k.file}`;
+    if (/^(localhost|127\.0\.0\.1)$/.test(h)) return k.file;
+    return kind === 'aip' ? k.file : null;
+  }
+
+  const errCode = e => e.code || (e.name === 'AbortError' ? 'timeout' : e instanceof SyntaxError || /JSON|Unexpected/i.test(e.message) ? 'bad-file' : 'network');
+
+  /**
+   * env = {fetch, cache:{get(k), set(k,v)}, now:()=>ms, location:{hostname,pathname,search}, online?:()=>bool, timeoutMs?,
+   *        backupUrl?: kind => url|null}   ← 예비 주소(Cloudflare 중계 서버 보관본). 기본 주소가 실패했을 때만 씀
+   * → {kind, data|null, changed, error|null, url, via:'primary'|'backup'|null}
+   */
+  async function refresh(kind, env) {
+    const k = KINDS[kind];
+    const now = env.now ? env.now() : Date.now();
+    let prev = null;
+    try { prev = env.cache.get(k.cacheKey) || null; } catch (e) { prev = null; }
+    const url = urlFor(kind, env.location || {});
+    let backup = null;
+    try { backup = env.backupUrl ? env.backupUrl(kind) || null : null; } catch (e) { backup = null; }
+    const out = (data, changed, error, via = null, u = url) => ({ kind, data, changed, error, url: u, via });
+    if (!url && !backup) return out(prev, false, 'no-url');
+    const get = async u => {
+      const ac = new AbortController(), t = setTimeout(() => ac.abort(), env.timeoutMs || 15000);
+      try {
+        const r = await env.fetch(u + (u.includes('?') ? '&' : '?') + 't=' + Math.floor(now / k.bustMs), { cache: 'no-store', signal: ac.signal });
+        if (!r.ok) throw Object.assign(new Error('HTTP ' + r.status), { code: r.status === 404 ? 'http-404' : 'http' });
+        const raw = await r.json();
+        if (!check(kind, raw).ok) throw Object.assign(new Error('형식'), { code: 'bad-file' });
+        return normalize(kind, raw);
+      } finally { clearTimeout(t); }
+    };
+    let d = null, via = null, err = null, used = url;
+    if (url) { try { d = await get(url); via = 'primary'; } catch (e) { err = e; } }
+    if (!d && backup && !(env.online && env.online() === false)) {
+      try { d = await get(backup); via = 'backup'; used = backup; } catch (e) { err = err || e; }
+    }
+    if (!d) {
+      const offline = env.online && env.online() === false;
+      return out(prev, false, offline ? 'offline' : url ? errCode(err) : 'no-url');
+    }
+    if (kind === 'notams') {
+      if (prev && okTime(prev.updated) && new Date(d.updated) < new Date(prev.updated)) return out(prev, false, 'older', via, used);
+      const changed = !prev || prev.updated !== d.updated;
+      save(env, k.cacheKey, d);
+      return out(d, changed, null, via, used);
+    }
+    if (prev && prev.generated === d.generated) return out(prev, false, null, via, used);
+    save(env, k.cacheKey, d);
+    return out(d, true, null, via, used);
+  }
+  function save(env, key, d) { try { env.cache.set(key, d); } catch (e) { /* 저장 공간 부족이어도 받기는 성공 */ } }
+
+  /**
+   * 신선도. notams → {level 0|1|2, ageMin, failed[], oldestLastOk|null, reused}  (실패 지점 있거나 180분 초과 2, 90분 초과 1)
+   *          aip   → {ageDays, stale}  (발효일, 없으면 생성일로부터 35일 초과면 stale — AIRAC 28일 주기)
+   */
+  function assess(kind, d, now) {
+    if (!d) return null;
+    if (kind === 'aip') {
+      const effMs = d.effective ? Date.parse(d.effective) : new Date(d.generated).getTime(), ageDays = (now - effMs) / 864e5;
+      return { ageDays, stale: !isFinite(ageDays) || ageDays > 35 };
+    }
+    const ageMin = Math.max(0, (now - new Date(d.updated).getTime()) / 60000);   // 기기 시계가 늦어도 음수 안 됨
+    const failed = d.failed || [], ls = d.locStatus || {};
+    const oks = failed.map(l => ls[l] && ls[l].lastOk).filter(Boolean).map(t => new Date(t).getTime()).filter(isFinite);
+    return { level: failed.length || !(ageMin <= 180) ? 2 : ageMin > 90 ? 1 : 0, ageMin, failed, oldestLastOk: oks.length ? Math.min(...oks) : null, reused: d.reused || 0 };
+  }
+
+  const api = { refresh, assess, check, urlFor, KINDS };
+  if (typeof module !== 'undefined' && module.exports) module.exports = api;
+  else root.FEED = api;
+})(typeof globalThis !== 'undefined' ? globalThis : this);
+// ── feed.js 끝 ──
+const FEEDC = globalThis.FEED;
+
 // ───────── ADS-B 받기: traffic-core.js(앱과 같은 코드)를 아래에 그대로 끼워 넣음 ─────────
 // ── traffic-core.js 시작 ──
 /* traffic-core.js — ADS-B 소스 받기·형식 통일 (브라우저·Node·Cloudflare Worker 공용, 의존성 없음)
@@ -267,4 +404,87 @@ async function collectStatus(env, fetchImpl = fetch) {
     if (cache) { try { await cache.put(ck, new Response(JSON.stringify(v), { headers: { 'Cache-Control': 'max-age=300' } })); } catch (e) { /* 무시 */ } }
   }
   return out;
+}
+
+// ───────── 보관: GitHub 수집본 → KV (예비 경로·기록) ─────────
+export const ARCHIVE_CRON = '30 * * * *';
+const KEEP_NOTAMS_SEC = 400 * 86400;
+const SRC = {
+  notams: env => `https://raw.githubusercontent.com/${ghRepo(env)}/notam-data/notams.json`,
+  aip: env => `https://raw.githubusercontent.com/${ghRepo(env)}/aip-data/aip.json`
+};
+const stampOf = (kind, d) => kind === 'notams' ? d.updated : d.generated;
+const keyStamp = s => new Date(s).toISOString().replace(/\.\d{3}Z$/, 'Z');   // 2026-12-12T02:05:31Z
+
+async function gzip(text) {
+  return new Response(new Blob([text]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer();
+}
+async function gunzip(buf) {
+  return new Response(new Blob([buf]).stream().pipeThrough(new DecompressionStream('gzip'))).text();
+}
+async function loadArchiveState(env) {
+  if (!env.NOTAM_KV) return { enabled: false };
+  try { return Object.assign({ enabled: true }, JSON.parse(await env.NOTAM_KV.get('archive:last')) || {}); } catch (e) { return { enabled: true, error: e.message }; }
+}
+
+/** 1회 보관. 종류마다 받기·검사·(바뀌었으면) 저장. 반복·재시도 없음. → {notams:{...}, aip:{...}} */
+export async function archiveData(env, fetchImpl = fetch) {
+  const at = new Date().toISOString();
+  if (!env.NOTAM_KV) return { at, error: 'KV(NOTAM_KV) 연결 없음' };
+  const state = await loadArchiveState(env);
+  const next = { at };
+  for (const kind of ['notams', 'aip']) {
+    const prev = state[kind] || {};
+    try {
+      const r = await fetchImpl(SRC[kind](env), { headers: { 'User-Agent': 'notam-traffic-relay/3.1' }, cf: { cacheTtl: 0 }, signal: AbortSignal.timeout(20000) });
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      const text = await r.text();
+      const d = JSON.parse(text);
+      const chk = FEEDC.check(kind, d);
+      if (!chk.ok) throw new Error('형식 검사 실패: ' + chk.problems.join(', '));
+      const stamp = keyStamp(stampOf(kind, d));
+      if (prev.stamp === stamp) { next[kind] = Object.assign({}, prev, { checkedAt: at, error: null }); continue; }
+      const meta = kind === 'notams' ? { count: d.notams.length, failed: (d.failedLocations || []).length } : { package: d.package || null };
+      const z = await gzip(text);
+      await env.NOTAM_KV.put(`${kind}:hist:${stamp}`, z, Object.assign({ metadata: meta }, kind === 'notams' ? { expirationTtl: KEEP_NOTAMS_SEC } : {}));
+      await env.NOTAM_KV.put(`${kind}:latest`, text, { metadata: Object.assign({ stamp }, meta) });
+      next[kind] = Object.assign({ stamp, savedAt: at, checkedAt: at, bytes: text.length, gzBytes: z.byteLength, error: null }, meta);
+    } catch (e) {
+      next[kind] = Object.assign({}, prev, { checkedAt: at, error: e.message || String(e) });   // 이전 보관본은 그대로
+    }
+  }
+  try { await env.NOTAM_KV.put('archive:last', JSON.stringify(next)); } catch (e) { next.error = e.message; }
+  return next;
+}
+
+async function serveLatest(env, kind, cors) {
+  if (!env.NOTAM_KV) return json({ error: '보관소 없음' }, 503, cors);
+  const text = await env.NOTAM_KV.get(`${kind}:latest`);
+  if (!text) return json({ error: '보관본 없음' }, 404, cors);
+  return new Response(text, { status: 200, headers: Object.assign({ 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'max-age=60' }, cors) });
+}
+async function serveArchive(env, url, cors) {
+  if (!env.NOTAM_KV) return json({ error: '보관소 없음' }, 503, cors);
+  const one = url.pathname.match(/^\/archive\/(notams|aip)\/(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)$/);
+  if (one) {
+    const buf = await env.NOTAM_KV.get(`${one[1]}:hist:${one[2]}`, 'arrayBuffer');
+    if (!buf) return json({ error: '그 시각의 보관본 없음' }, 404, cors);
+    return new Response(await gunzip(buf), { status: 200, headers: Object.assign({ 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'max-age=86400' }, cors) });
+  }
+  const kind = url.searchParams.get('kind') || 'notams', date = url.searchParams.get('date') || '';
+  if (url.pathname !== '/archive' || !/^(notams|aip)$/.test(kind) || !/^\d{4}(-\d\d(-\d\d)?)?$/.test(date)) return json({ error: '사용: /archive?kind=notams&date=2026-12-12' }, 400, cors);
+  // 목록 조회는 KV 무료 한도(하루 1,000회)를 쓰므로 5분 재사용
+  const ck = new Request(`https://cache.local/archive/${kind}/${date}`);
+  const cache = typeof caches !== 'undefined' ? caches.default : null;
+  if (cache) { const h = await cache.match(ck); if (h) return new Response(await h.text(), { status: 200, headers: Object.assign({ 'Content-Type': 'application/json; charset=utf-8', 'X-Cache': 'HIT' }, cors) }); }
+  const items = [];
+  let cursor;
+  do {
+    const r = await env.NOTAM_KV.list({ prefix: `${kind}:hist:${date}`, cursor, limit: 1000 });
+    for (const k of r.keys) items.push(Object.assign({ at: k.name.slice(kind.length + 6) }, k.metadata || {}));
+    cursor = r.list_complete ? null : r.cursor;
+  } while (cursor && items.length < 5000);
+  const body = JSON.stringify({ kind, date, count: items.length, items });
+  if (cache) { try { await cache.put(ck, new Response(body, { headers: { 'Cache-Control': 'max-age=300' } })); } catch (e) { /* 무시 */ } }
+  return new Response(body, { status: 200, headers: Object.assign({ 'Content-Type': 'application/json; charset=utf-8' }, cors) });
 }
