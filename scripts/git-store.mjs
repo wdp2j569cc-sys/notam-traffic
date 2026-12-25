@@ -3,6 +3,7 @@ import { writeFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { gzipSync } from 'node:zlib';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 const git = (args, opts = {}) => spawnSync('git', args, Object.assign({ encoding: 'utf8' }, opts));
@@ -11,8 +12,10 @@ const NOTAM_FILES = { notamsJson: 'notams.json', notifiedJson: 'notified.json' }
 /**
  * files: { 키: 파일이름 } — load()는 { 키: 내용|null }, save({ 키: 내용 })은 비어 있지 않은 값만 기록.
  * load: 브랜치가 없으면 null, 있는데 3번 시도해도 못 받으면 throw.
+ * gzip: 이 이름의 파일은 같은 내용의 <이름>.gz 도 함께 기록. Cloudflare Worker 보관 작업이 압축하지 않고 그대로 KV에 넣도록
+ *       (Worker 무료 요금제 CPU 10 ms 한도, worker/relay.src.js archiveData)
  */
-export function gitBranchStore({ pushUrl, remote = 'origin', branch = 'notam-data', files = NOTAM_FILES, message = 'NOTAM', wait = sleep }) {
+export function gitBranchStore({ pushUrl, remote = 'origin', branch = 'notam-data', files = NOTAM_FILES, message = 'NOTAM', gzip = ['notams.json', 'aip.json'], wait = sleep }) {
   const exists = () => git(['ls-remote', '--exit-code', '-q', remote, branch]).status;   // 0 있음, 2 없음, 그 밖 오류
   return {
     async load() {
@@ -31,7 +34,10 @@ export function gitBranchStore({ pushUrl, remote = 'origin', branch = 'notam-dat
       if (!pushUrl) throw new Error('GH_PUSH_URL 없음');
       const dir = mkdtempSync(join(tmpdir(), branch + '-'));
       try {
-        for (const [k, f] of Object.entries(files)) if (values[k]) writeFileSync(join(dir, f), values[k]);
+        for (const [k, f] of Object.entries(files)) if (values[k]) {
+          writeFileSync(join(dir, f), values[k]);
+          if (gzip.includes(f)) writeFileSync(join(dir, f + '.gz'), gzipSync(values[k], { level: 9 }));
+        }
         const run = (args) => { const r = git(args, { cwd: dir }); if (r.status !== 0) throw new Error(`git ${args[0]} 실패`); };  // 토큰이 든 주소는 출력하지 않음
         run(['init', '-q', '-b', branch]);
         run(['add', '-A']);

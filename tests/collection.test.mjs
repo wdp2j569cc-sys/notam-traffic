@@ -1,6 +1,7 @@
 // 수집 1회 실행(runCollection)을 메모리 저장소·가짜 FAA·기록용 푸시로 여러 회차 돌려 보는 시나리오 테스트
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { gunzipSync } from 'node:zlib';
 import { createRequire } from 'node:module';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync } from 'node:fs';
@@ -165,6 +166,11 @@ test('git 저장소 어댑터: 없으면 null, 저장 후 다시 읽기', async 
     assert.deepEqual(await s.load(), { notamsJson: '{"count":1}', notifiedJson: '{"enc":"x"}' });
     await s.save({ notamsJson: '{"count":2}', notifiedJson: null });
     assert.deepEqual(await s.load(), { notamsJson: '{"count":2}', notifiedJson: null });
+    // notams.json 옆에 같은 내용의 .gz (Worker 보관 작업이 압축 없이 씀). notified.json 은 압축본 없음
+    const ls = execFileSync('git', ['--git-dir', bare, 'ls-tree', '--name-only', 'notam-data'], { encoding: 'utf8' }).trim().split('\n');
+    assert.deepEqual(ls, ['notams.json', 'notams.json.gz']);
+    const gz = execFileSync('git', ['--git-dir', bare, 'show', 'notam-data:notams.json.gz']);
+    assert.equal(gunzipSync(gz).toString(), '{"count":2}');
     const bad = gitBranchStore({ remote: dir + '/nope.git', pushUrl: bare, wait: async () => {} });
     await assert.rejects(bad.load());
     // 같은 어댑터로 aip-data: 파일 목록만 다르고 notam-data와 서로 간섭하지 않음

@@ -80,6 +80,7 @@ eAIP 해석기는 실제 AIM Korea 원문(`tests/fixtures/eaip/<패키지>/`, �
 
 ### 보관·예비 경로 (중계 서버에 KV `NOTAM_KV` 연결 + 예약 실행 `30 * * * *` 추가 시)
 - 매시 30분에 GitHub의 `notams.json`·`aip.json`을 받아 앱과 같은 형식 검사를 통과하면 KV에 최신본과 압축 기록본을 저장 (바뀌지 않았으면 저장 안 함, GitHub Actions는 건드리지 않음). NOTAM 기록은 400일 보관
+  - 무료 요금제 CPU 한도(실행당 10 ms) 안에 들도록: 갱신 시각이 그대로면 파일 앞부분만 보고 끝냄. 기록본 압축은 GitHub Actions가 데이터 브랜치에 함께 올리는 `notams.json.gz`·`aip.json.gz`를 그대로 씀(길이가 맞을 때만, 없거나 안 맞으면 Worker가 직접 압축). `/status`의 `archive.notams.gzBy`가 `github`이면 정상
 - 앱은 GitHub에서 받지 못할 때만 중계 서버의 `/notams.json`·`/aip.json` 사본을 받음 (상태 줄에 "예비 서버(Cloudflare) 사본" 표시). 저장본보다 오래된 사본은 쓰지 않음
 - 기록 조회: `/archive?kind=notams&date=2026-12-12` (그날 보관 시각 목록), `/archive/notams/2026-12-12T02:05:31Z` (그 사본). 보관 상태는 `/status`의 `archive`
 

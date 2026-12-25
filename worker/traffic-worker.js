@@ -427,7 +427,26 @@ async function loadArchiveState(env) {
   try { return Object.assign({ enabled: true }, JSON.parse(await env.NOTAM_KV.get('archive:last')) || {}); } catch (e) { return { enabled: true, error: e.message }; }
 }
 
-/** 1회 보관. 종류마다 받기·검사·(바뀌었으면) 저장. 반복·재시도 없음. → {notams:{...}, aip:{...}} */
+// 파일 앞부분에서 갱신 시각만 읽음 (수집 스크립트가 updated·generated 를 앞쪽에 씀). 못 찾으면 null → 전체 검사로
+function peekStamp(buf) {
+  const m = new TextDecoder().decode(new Uint8Array(buf, 0, Math.min(512, buf.byteLength))).match(/"(?:updated|generated)"\s*:\s*"([^"]+)"/);
+  try { return m ? keyStamp(m[1]) : null; } catch (e) { return null; }
+}
+// GitHub Actions가 함께 올린 <파일>.gz 를 그대로 씀(압축 CPU 0). gzip 머리(1f 8b)와 끝 4바이트(원래 길이)가 맞을 때만. 아니면 null
+async function githubGz(url, size, fetchImpl) {
+  try {
+    const r = await fetchImpl(url + '.gz', { headers: { 'User-Agent': 'notam-traffic-relay/3.2' }, cf: { cacheTtl: 0 }, signal: AbortSignal.timeout(20000) });
+    if (!r.ok) return null;
+    const z = await r.arrayBuffer(), b = new Uint8Array(z);
+    if (b.length < 18 || b[0] !== 0x1f || b[1] !== 0x8b) return null;
+    return new DataView(z).getUint32(b.length - 4, true) === size % 2 ** 32 ? z : null;
+  } catch (e) { return null; }
+}
+
+/**
+ * 1회 보관. 종류마다 받기·(바뀌었으면) 검사·저장. 반복·재시도 없음. → {notams:{...}, aip:{...}}
+ * 무료 요금제 CPU 한도(실행당 10 ms) 때문에: 갱신 시각이 그대로면 앞부분만 보고 끝, 압축은 GitHub가 만든 .gz 를 우선 사용.
+ */
 export async function archiveData(env, fetchImpl = fetch) {
   const at = new Date().toISOString();
   if (!env.NOTAM_KV) return { at, error: 'KV(NOTAM_KV) 연결 없음' };
@@ -436,19 +455,23 @@ export async function archiveData(env, fetchImpl = fetch) {
   for (const kind of ['notams', 'aip']) {
     const prev = state[kind] || {};
     try {
-      const r = await fetchImpl(SRC[kind](env), { headers: { 'User-Agent': 'notam-traffic-relay/3.1' }, cf: { cacheTtl: 0 }, signal: AbortSignal.timeout(20000) });
+      const url = SRC[kind](env);
+      const r = await fetchImpl(url, { headers: { 'User-Agent': 'notam-traffic-relay/3.2' }, cf: { cacheTtl: 0 }, signal: AbortSignal.timeout(20000) });
       if (!r.ok) throw new Error('HTTP ' + r.status);
-      const text = await r.text();
+      const buf = await r.arrayBuffer();
+      if (prev.stamp && peekStamp(buf) === prev.stamp) { next[kind] = Object.assign({}, prev, { checkedAt: at, error: null }); continue; }
+      const text = new TextDecoder().decode(buf);
       const d = JSON.parse(text);
       const chk = FEEDC.check(kind, d);
       if (!chk.ok) throw new Error('형식 검사 실패: ' + chk.problems.join(', '));
       const stamp = keyStamp(stampOf(kind, d));
       if (prev.stamp === stamp) { next[kind] = Object.assign({}, prev, { checkedAt: at, error: null }); continue; }
       const meta = kind === 'notams' ? { count: d.notams.length, failed: (d.failedLocations || []).length } : { package: d.package || null };
-      const z = await gzip(text);
+      const gh = await githubGz(url, buf.byteLength, fetchImpl);
+      const z = gh || await gzip(text);
       await env.NOTAM_KV.put(`${kind}:hist:${stamp}`, z, Object.assign({ metadata: meta }, kind === 'notams' ? { expirationTtl: KEEP_NOTAMS_SEC } : {}));
       await env.NOTAM_KV.put(`${kind}:latest`, text, { metadata: Object.assign({ stamp }, meta) });
-      next[kind] = Object.assign({ stamp, savedAt: at, checkedAt: at, bytes: text.length, gzBytes: z.byteLength, error: null }, meta);
+      next[kind] = Object.assign({ stamp, savedAt: at, checkedAt: at, bytes: buf.byteLength, gzBytes: z.byteLength, gzBy: gh ? 'github' : 'worker', error: null }, meta);
     } catch (e) {
       next[kind] = Object.assign({}, prev, { checkedAt: at, error: e.message || String(e) });   // 이전 보관본은 그대로
     }
