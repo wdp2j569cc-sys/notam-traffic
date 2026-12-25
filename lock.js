@@ -170,7 +170,8 @@ function lockMain() {
     const fail = why => {
       if (window.__appReady || $('lock')) return;
       screen(`<h2>⚠︎ 앱을 불러오지 못했습니다</h2><p>${why}<br>통신 상태를 확인한 뒤 다시 열어 주세요. 저장한 정보는 그대로 있습니다.</p>
-        <button onclick="location.reload()">다시 불러오기</button>`).dataset.fail = '1';
+        <button id="lreload">다시 불러오기</button>`).dataset.fail = '1';
+      $('lreload').onclick = () => location.reload();
     };
     // 실패 안내 뒤에라도 본체가 늦게 다 불러와지면 안내를 걷어냄
     window.__appReadyHook = () => { const el = $('lock'); if (el && el.dataset.fail) { el.remove(); document.body.classList.remove('locked'); } };

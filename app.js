@@ -1,6 +1,6 @@
 /* app.js — 내 주변 NOTAM 본체 (lock.js가 잠금 해제 후 불러옴) */
 'use strict';
-const APP_VER = 'v40';
+const APP_VER = 'v41';
 const VAPID_PUBLIC = SecureCore.push.VAPID_PUBLIC;
 const AIM_URL = 'https://aim.koca.go.kr';
 const AIP_TYPES = {
@@ -192,11 +192,11 @@ function card(x, key) {
   const alt = altText(x);
   const text = n.text || n.raw, long = text.length > 160, done = !!state.checks[x.key];
   return `<div class="card${inside ? ' inside' : ''}${done ? ' done' : ''}" id="c-${key}">
-    <div class="top" onclick="focusMap('${key}')"><span class="cat"><span class="sw" style="background:${colorOf(x)}"></span>${esc(NEAR.category(n))}</span><span class="dist">${esc(dist)}</span></div>
+    <div class="top" data-act="focus" data-key="${key}"><span class="cat"><span class="sw" style="background:${colorOf(x)}"></span>${esc(NEAR.category(n))}</span><span class="dist">${esc(dist)}</span></div>
     <div class="meta">${b}${esc(n.id || '')} ${esc((n.locations || []).join(' '))}</div>
     <div class="meta">🕒 ${valid}${sched}${alt ? `<br>↕ <b>${esc(alt)}</b>` : ''}</div>
-    <div class="txt${long && !state.printing ? ' clip' : ''}" onclick="this.classList.remove('clip')">${esc(text)}</div>
-    <div class="foot"><button class="${done ? 'ok' : ''}" onclick="toggleCheck('${key}')">${done ? '✔ 확인함' : '☐ 확인'}</button></div>
+    <div class="txt${long && !state.printing ? ' clip' : ''}" data-act="unclip">${esc(text)}</div>
+    <div class="foot"><button class="${done ? 'ok' : ''}" data-act="check" data-key="${key}">${done ? '✔ 확인함' : '☐ 확인'}</button></div>
   </div>`;
 }
 
@@ -251,7 +251,7 @@ function render() {
     (state.onlyUnchecked ? ' · <span class="warn">미확인만</span>' : '') + (state.op ? ` · <b>수행 모드</b>(운용 중·3시간 내 시작${opHidden ? `, 나중 운용 ${opHidden}건 숨김` : ''})` : '');
   const page = state.printing ? shown : shown.slice(0, listLimit), rest = shown.length - page.length;
   $('list').innerHTML = shown.length ? page.map(x => card(x, 'm' + main.indexOf(x))).join('') +
-      (rest ? `<button id="more" onclick="listLimit += 100; render()">더 보기 (남은 ${rest}건)</button>` : '')
+      (rest ? `<button id="more" data-act="more">더 보기 (남은 ${rest}건)</button>` : '')
     : `<div class="empty">${main.length ? '모든 항목을 확인했습니다.' : `조건(${state.mode === 'ref' ? KIND_KO[ref.kind] : '내 위치'} ±${state.radius} NM, 선택 시간, 고도)에 맞는 NOTAM이 없습니다.`}<br><span class="small">수집 대상 ${state.data ? (state.data.locations || []).length : 0}개 위치지시자 기준</span></div>`;
   section('noWin', noWin, '선택 시간대에 운용하지 않는 NOTAM (D항목 기준)', 'n');
   section('altOut', altOut, '시험 고도 범위 밖 NOTAM', 'a');
@@ -353,7 +353,7 @@ function popupHtml(x, key) {
   return `<b>${esc(NEAR.category(n))}</b> ${esc(n.id || '')}<br>${B ? kstStr(B) : '?'} ~ ${n.perm ? 'PERM' : C ? kstStr(C) : '?'} KST` +
     (alt ? `<br>↕ ${esc(alt)}` : '') + (n.schedule ? `<br>⏱ ${esc(n.schedule.slice(0, 60))}` : '') +
     `<br>${esc((n.text || '').slice(0, 90))}${(n.text || '').length > 90 ? '…' : ''}` +
-    `<br><button onclick="showCard('${key}')">목록에서 보기</button>`;
+    `<br><button data-act="show" data-key="${key}">목록에서 보기</button>`;
 }
 function drawRef(group, r) {
   const ll = r.pts.map(p => [p.lat, p.lon]);
@@ -484,10 +484,21 @@ function finishPick() {
 }
 function renderSaved() {
   $('savedList').innerHTML = state.saved.map((r, i) =>
-    `<span class="chip"><button onclick="useSaved(${i})">${r.kind === 'point' ? '📌' : r.kind === 'area' ? '⬠' : '〰'} ${esc(r.name)}</button><button class="x" onclick="delSaved(${i})" aria-label="삭제">✕</button></span>`).join('');
+    `<span class="chip"><button data-act="use" data-key="${i}">${r.kind === 'point' ? '📌' : r.kind === 'area' ? '⬠' : '〰'} ${esc(r.name)}</button><button class="x" data-act="del" data-key="${i}" aria-label="삭제">✕</button></span>`).join('');
 }
 function useSaved(i) { setRef(state.saved[i]); }
 function delSaved(i) { if (confirm(`'${state.saved[i].name}'을(를) 지울까요?`)) { state.saved.splice(i, 1); store.set('nn_saved2', state.saved); renderSaved(); } }
+
+// ───────── 화면 글 속 단추 ─────────
+// 글에 onclick 속성을 넣지 않고 data-act 로 표시해 여기 한 곳에서 받음 (CSP 가 글 속 코드를 막으므로, index.html)
+const ACTS = {
+  focus: k => focusMap(k), unclip: (k, el) => el.classList.remove('clip'), check: k => toggleCheck(k),
+  more: () => { listLimit += 100; render(); }, show: k => showCard(k), use: k => useSaved(+k), del: k => delSaved(+k)
+};
+document.addEventListener('click', e => {
+  const el = e.target instanceof Element ? e.target.closest('[data-act]') : null;
+  if (el && Object.hasOwn(ACTS, el.dataset.act)) ACTS[el.dataset.act](el.dataset.key, el);
+});
 
 // ───────── 공유 링크 ─────────
 function shareUrl() {

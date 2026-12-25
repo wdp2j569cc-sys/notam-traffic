@@ -2,6 +2,9 @@
 <html lang="ko">
 <head>
 <meta charset="utf-8">
+<!-- 콘텐츠 보안 정책: 이 사이트의 .js 파일만 실행하고, 적어 둔 서버와만 통신. 새 서버를 쓰면 connect-src 에 더할 것 (tests/csp.test.mjs) -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://*.tile.openstreetmap.org; connect-src 'self' https://raw.githubusercontent.com https://api.adsb.lol https://api.airplanes.live https://opendata.adsb.fi https://opensky-network.org https://*.workers.dev; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'">
+<meta name="referrer" content="strict-origin-when-cross-origin">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">

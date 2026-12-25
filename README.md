@@ -108,3 +108,4 @@ eAIP 해석기는 실제 AIM Korea 원문(`tests/fixtures/eaip/<패키지>/`, �
 - 비밀값은 GitHub Secrets에만: `VAPID_PRIVATE_KEY`, `PUSH_TARGETS`(기기 구독 정보와 기준 좌표 포함)
 - Cloudflare Worker Secret `GH_TOKEN`: 이 저장소만·Actions 권한만 가진 fine-grained 토큰 (만료 시 새로 발급해 교체)
 - 앱의 기준·시험장·위치는 기기 안에서만 암호화 보관. 예외: 📡 실시간 항공기를 켜면 기준 중심·반경이 항공기 소스로 전송, 알림을 켜면 등록한 기준이 PUSH_TARGETS(GitHub Secret)에 들어감
+- 콘텐츠 보안 정책(CSP): `index.html`·`worker-copy.html` 머리에 있음. 이 사이트의 `.js` 파일만 실행하고 `connect-src`에 적은 서버와만 통신. 화면 글에는 onclick 속성 대신 `data-act`를 쓰고(`app.js` ACTS), 새 서버나 `workers.dev`가 아닌 중계 주소를 쓰려면 `connect-src`에 더할 것 (`tests/csp.test.mjs`가 확인)
