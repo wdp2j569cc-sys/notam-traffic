@@ -65,8 +65,10 @@ function aip() {
 const TOGGLE = `<div id="devData" style="position:fixed;left:50%;bottom:calc(8px + env(safe-area-inset-bottom));transform:translateX(-50%);z-index:9999;
 display:flex;gap:2px;padding:3px;background:#d0d4d9;border-radius:10px;font:12px -apple-system,system-ui,sans-serif;box-shadow:0 1px 4px rgba(0,0,0,.3)">
 ${Object.entries(STATES).map(([k, v]) => `<a href="?data=dev-data/${k}.json" data-k="${k}" style="padding:5px 8px;border-radius:7px;color:#222;text-decoration:none">${v}</a>`).join('')}</div>
-<script>(()=>{const k=(new URLSearchParams(location.search).get('data')||'dev-data/demo.json').replace(/^dev-data\\/|\\.json$/g,'');
-document.querySelectorAll('#devData a').forEach(a=>{if(a.dataset.k===k)a.style.background='#fff'});})();</script>`;
+<script src="/dev-toggle.js"></script>`;
+// 인라인 <script>는 index.html의 CSP(script-src 'self')에 막히므로 따로 파일로 내보낸다
+const TOGGLE_JS = `(()=>{const k=(new URLSearchParams(location.search).get('data')||'dev-data/demo.json').replace(/^dev-data\\/|\\.json$/g,'');
+document.querySelectorAll('#devData a').forEach(a=>{if(a.dataset.k===k)a.style.background='#fff'});})();`;
 
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.json': 'application/json', '.css': 'text/css', '.png': 'image/png', '.svg': 'image/svg+xml', '.webmanifest': 'application/manifest+json' };
 export function handler(req, res) {
@@ -76,6 +78,7 @@ export function handler(req, res) {
   if (m && STATES[m[1]]) return send(200, JSON.stringify(feed(m[1])), TYPES['.json']);
   if (p === '/notams.json') return send(200, JSON.stringify(feed('demo')), TYPES['.json']);
   if (p === '/aip.json') return send(200, JSON.stringify(aip()), TYPES['.json']);
+  if (p === '/dev-toggle.js') return send(200, TOGGLE_JS, TYPES['.js']);
   if (p === '/sw.js') return send(404, '');                       // 개발 중 캐시 혼선 방지
   const f = normalize(join(ROOT, p === '/' ? 'index.html' : p));
   if (!f.startsWith(ROOT) || !existsSync(f) || !statSync(f).isFile()) return send(404, 'not found');
