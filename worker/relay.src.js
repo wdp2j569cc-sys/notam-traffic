@@ -255,6 +255,29 @@ function peekStamp(buf) {
   const m = new TextDecoder().decode(new Uint8Array(buf, 0, Math.min(512, buf.byteLength))).match(/"(?:updated|generated)"\s*:\s*"([^"]+)"/);
   try { return m ? keyStamp(m[1]) : null; } catch (e) { return null; }
 }
+// 빠른 길에 필요한 것(갱신 시각·건수 등)을 파일 앞 4 KB 에서만 읽음. 하나라도 없거나 파일 끝이 '}' 가 아니면 null(전체 검사)
+function peekHead(kind, buf) {
+  const u8 = new Uint8Array(buf);
+  let end = u8.length - 1;
+  while (end >= 0 && (u8[end] === 0x20 || u8[end] === 0x0a || u8[end] === 0x0d || u8[end] === 0x09)) end--;
+  if (end < 1 || u8[0] !== 0x7b || u8[end] !== 0x7d) return null;   // '{' … '}'
+  const h = new TextDecoder().decode(u8.subarray(0, Math.min(4096, u8.length)));
+  const st = h.match(/"(?:updated|generated)"\s*:\s*"([^"]+)"/);
+  let stamp; try { stamp = st ? keyStamp(st[1]) : null; } catch (e) { stamp = null; }
+  if (!stamp) return null;
+  if (kind === 'notams') {
+    // 전체 건수는 위치별 상태(locStatus) 앞에 있어야 함: 뒤에 있으면 위치별 count 를 잘못 읽을 수 있어 전체 검사로
+    const cut = h.search(/"(?:locStatus|notams)"\s*:/);
+    if (cut < 0) return null;
+    const top = h.slice(0, cut);
+    const c = top.match(/"count"\s*:\s*(\d+)\s*[,}]/), f = top.match(/"failedLocations"\s*:\s*\[([^\]]*)\]/);
+    if (!c || !f) return null;
+    return { stamp, meta: { count: +c[1], failed: (f[1].match(/"[^"]*"/g) || []).length } };
+  }
+  const p = h.match(/"package"\s*:\s*("[^"]*"|null)/);
+  if (!p) return null;
+  return { stamp, meta: { package: p[1] === 'null' ? null : p[1].slice(1, -1) } };
+}
 // GitHub Actions가 함께 올린 <파일>.gz 를 그대로 씀(압축 CPU 0). gzip 머리(1f 8b)와 끝 4바이트(원래 길이)가 맞을 때만. 아니면 null
 async function githubGz(url, buf, fetchImpl) {
   try {
@@ -293,6 +316,18 @@ export async function archiveData(env, fetchImpl = fetch) {
       if (!r.ok) throw new Error('HTTP ' + r.status);
       const buf = await r.arrayBuffer();
       if (prev.stamp && peekStamp(buf) === prev.stamp) { next[kind] = Object.assign({}, prev, { checkedAt: at, error: null }); continue; }
+      // 빠른 길: 수집기(GitHub Actions)가 이미 같은 형식 검사(feed.js)를 거쳐 올린 파일이고, 함께 올린 .gz 가
+      // 받은 원본과 길이·CRC32 까지 같으면 전체 해석 없이 받은 그대로 저장 (무료 CPU 한도 10 ms 대비)
+      const head = peekHead(kind, buf);
+      if (head) {
+        const gh = await githubGz(url, buf, fetchImpl);
+        if (gh) {
+          await env.NOTAM_KV.put(`${kind}:hist:${head.stamp}`, gh, Object.assign({ metadata: head.meta }, kind === 'notams' ? { expirationTtl: KEEP_NOTAMS_SEC } : {}));
+          await env.NOTAM_KV.put(`${kind}:latest`, buf, { metadata: Object.assign({ stamp: head.stamp }, head.meta) });
+          next[kind] = Object.assign({ stamp: head.stamp, savedAt: at, checkedAt: at, bytes: buf.byteLength, gzBytes: gh.byteLength, gzBy: 'github', fast: true, error: null }, head.meta);
+          continue;
+        }
+      }
       const text = new TextDecoder().decode(buf);
       const d = JSON.parse(text);
       const chk = FEEDC.check(kind, d);

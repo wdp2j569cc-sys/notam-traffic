@@ -182,3 +182,12 @@ test('git 저장소 어댑터: 없으면 null, 저장 후 다시 읽기', async 
     assert.match(execFileSync('git', ['--git-dir', bare, 'log', '-1', '--format=%s', 'aip-data'], { encoding: 'utf8' }), /^eAIP /);
   } finally { process.chdir(cwd); }
 });
+
+test('수집 결과: 건수(count)·실패 위치가 파일 앞부분(4 KB 안)에 있어 중계 서버가 전체를 해석하지 않고 보관', async () => {
+  const { assemble } = await import('../scripts/fetch-notams.mjs');
+  const locs = Array.from({ length: 29 }, (_, i) => 'RK' + String.fromCharCode(65 + (i % 26)) + i);
+  const out = assemble({ notams: ['A1/26 NOTAMN Q) RKRR/QMRLC/IV/NBO/A/000/999/3730N12650E005 A) RKSI'], failed: [locs[3]], sources: new Set(['FAA']), errors: [] }, null, locs, '2026-12-30T00:00:00.000Z');
+  const head = JSON.stringify(out).slice(0, 4096);
+  assert.match(head, /"count":1[,}]/); assert.match(head, /"failedLocations":\[[^\]]*\]/);
+});
+

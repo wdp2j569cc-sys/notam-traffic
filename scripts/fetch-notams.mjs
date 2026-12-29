@@ -231,5 +231,6 @@ export function assemble(a, prev, locations, nowIso) {
       : { lastOk: nowIso, count: counts.get(l) || 0 };
     if (suspectSet.has(l)) Object.assign(locStatus[l], { suspect: true, got: gotCounts.get(l) || 0 });
   }
-  return { updated: nowIso, source: [...a.sources].join(' + ') || 'FAA', locations, failedLocations: a.failed, reused, locStatus, count: notams.length, errors: a.errors, notams };
+  // count·failedLocations 는 앞쪽에: 중계 서버 보관이 파일 앞부분(4 KB)만 읽고 건수를 기록 (전체 해석 CPU 절약)
+  return { updated: nowIso, source: [...a.sources].join(' + ') || 'FAA', count: notams.length, locations, failedLocations: a.failed, reused, locStatus, errors: a.errors, notams };
 }

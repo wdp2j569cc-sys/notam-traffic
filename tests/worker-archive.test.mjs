@@ -99,6 +99,34 @@ test('보관 CPU 줄이기: GitHub가 올린 .gz 를 그대로 기록본으로, 
   assert.equal(r.notams.gzBy, 'worker');
 });
 
+test('보관 CPU 줄이기: 머리에 건수가 있고 GitHub .gz 가 CRC까지 맞으면 전체 해석 없이 받은 그대로 저장', async () => {
+  const env = { NOTAM_KV: kv() };
+  const big = (updated, n, failed = []) => JSON.stringify({ updated, source: 'T', count: n, locations: ['RKSI', 'RKSO'], failedLocations: failed, reused: 0, locStatus: { RKSI: { lastOk: updated, count: n } }, errors: [], notams: Array.from({ length: n }, (_, i) => 'A' + i + ' NOTAMN '.repeat(20)) });
+  const a1 = aip('2026-12-09T18:30:00Z');
+  const n1 = big('2026-12-12T02:00:00Z', 50, ['RKSO']);
+  const realParse = JSON.parse; let bigParses = 0;
+  JSON.parse = function (t, ...r) { if (typeof t === 'string' && t.length > 2000) bigParses++; return realParse.call(this, t, ...r); };
+  let r;
+  try { r = await W.archiveData(env, src({ notams: n1, aip: a1, notamsGz: gzipSync(n1) })); }
+  finally { JSON.parse = realParse; }
+  assert.equal(bigParses, 0);
+  assert.equal(r.notams.gzBy, 'github'); assert.equal(r.notams.fast, true);
+  assert.equal(r.notams.count, 50); assert.equal(r.notams.failed, 1); assert.equal(r.notams.stamp, '2026-12-12T02:00:00Z');
+  assert.equal(await env.NOTAM_KV.get('notams:latest'), n1);
+  assert.equal(env.NOTAM_KV.m.get('notams:latest').metadata.count, 50);
+  // 예전 형식(전체 건수가 위치별 상태 뒤): 위치별 count 를 전체 건수로 잘못 읽지 않음 → 전체 검사로 정확히
+  const old = JSON.stringify({ updated: '2026-12-12T02:30:00Z', source: 'T', locations: ['RKSI'], failedLocations: [], reused: 0, locStatus: { RKSI: { lastOk: 'x', count: 7 } }, count: 9, errors: [], notams: Array.from({ length: 9 }, (_, i) => 'B' + i) });
+  r = await W.archiveData(env, src({ notams: old, aip: a1, notamsGz: gzipSync(old) }));
+  assert.equal(r.notams.count, 9); assert.ok(!r.notams.fast);
+  // .gz 가 없으면 예전처럼 전체 검사·Worker 압축
+  const n2 = big('2026-12-12T03:00:00Z', 40);
+  r = await W.archiveData(env, src({ notams: n2, aip: a1 }));
+  assert.equal(r.notams.gzBy, 'worker'); assert.ok(!r.notams.fast); assert.equal(r.notams.count, 40);
+  // 끝이 잘린 파일은 .gz 가 그 잘린 내용과 맞아도 빠른 길로 받지 않음 → 전체 검사에서 걸림
+  const cut = big('2026-12-12T04:00:00Z', 40).slice(0, -30);
+  r = await W.archiveData(env, src({ notams: cut, aip: a1, notamsGz: gzipSync(cut) }));
+  assert.ok(r.notams.error); assert.equal(r.notams.stamp, '2026-12-12T03:00:00Z');
+});
 test('보관 CPU 줄이기: 갱신 시각이 그대로면 앞부분만 보고 끝(뒷부분은 읽지도 검사하지도 않음, .gz 도 안 받음)', async () => {
   const env = { NOTAM_KV: kv() };
   await W.archiveData(env, src({ notams: notams('2026-12-12T02:00:00.5Z'), aip: aip('2026-12-09T18:30:00Z') }));
