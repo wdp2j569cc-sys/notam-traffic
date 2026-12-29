@@ -1,6 +1,6 @@
 /* app.js — 내 주변 NOTAM 본체 (lock.js가 잠금 해제 후 불러옴) */
 'use strict';
-const APP_VER = 'v43';
+const APP_VER = 'v44';
 const VAPID_PUBLIC = SecureCore.push.VAPID_PUBLIC;
 const AIM_URL = 'https://aim.koca.go.kr';
 const AIP_TYPES = {
@@ -979,9 +979,9 @@ function renderTraffic() {
       .bindPopup(acPopup(a), { autoPan: false });
     if (labelsAll || a.alert || a.emergency || a.hex === traf.sel)
       m.bindTooltip(`${esc(a.flight || a.reg || '')} ${altTxt(a)}`, { permanent: true, direction: 'right', offset: [10, 0], className: 'aclabel' });
-    m.on('click', () => selectAc(a.hex));
-    m.on('popupopen', () => { traf.popup = true; });
-    m.on('popupclose', () => { if (traf.rebuilding) return; traf.popup = false; selectAc(null); });
+    // 선택은 정보창 열림·닫힘만 따름: 다른 항공기로 바꿀 때(앞 창 닫힘 → 새 창 열림), 다시 눌러 닫을 때 모두 맞게
+    m.on('popupopen', () => { traf.popup = true; selectAc(a.hex); });
+    m.on('popupclose', () => { if (traf.rebuilding || traf.sel !== a.hex) return; traf.popup = false; selectAc(null); });
     m.addTo(traf.layer); traf.markers[a.hex] = m;
   }
   if (traf.sel && traf.popup && traf.markers[traf.sel]) traf.markers[traf.sel].openPopup();   // 10초마다 다시 그려도 열린 정보 유지
@@ -1005,7 +1005,7 @@ $('trafList').addEventListener('click', e => {
   const row = e.target.closest('.acrow'); if (!row) return;
   const m = traf.markers[row.dataset.h]; if (!m || !map) return;
   $('map').scrollIntoView({ behavior: 'smooth', block: 'start' });
-  map.setView(m.getLatLng(), Math.max(map.getZoom(), 10), { animate: false }); selectAc(row.dataset.h); m.openPopup();
+  map.setView(m.getLatLng(), Math.max(map.getZoom(), 10), { animate: false }); m.openPopup();   // 열림 이벤트가 선택
 });
 $('trafficBtn').onclick = () => {
   state.trafficOn = !state.trafficOn; store.set('nn_traffic', state.trafficOn);

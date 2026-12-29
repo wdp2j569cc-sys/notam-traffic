@@ -112,9 +112,12 @@
         const qc = queryCircle(q.ref, d.marginNm);
         const res = await CORE.fetchTraffic(qc, { fetch: fetchImpl, now: d.now, relayUrl: q.relayUrl, memory: mem, init: d.init });
         if (!res.relay) { mem.pref = res.source; if (d.prefStore) d.prefStore.set(res.source); }
+        const dataT = d.now() - (res.savedAgeSec || 0) * 1000;   // 중계 서버 저장본이면 실제 자료 시각
+        // 이미 받은 것보다 오래된 저장본이면 쓰지 않음 (항적이 거꾸로 가지 않게). 목록은 그대로 두고 지연으로 알림
+        if (st.t && dataT < st.t) { const e = new Error(`오래된 저장본(${res.savedAgeSec}초 전)이라 건너뜀`); e.errors = res.errors || []; throw e; }
         st.list = assess(res.aircraft, q.ref, { alertNm: +q.alertNm || 5, altLo: q.altLo, altHi: q.altHi, alertFt: +q.alertFt || 10000 }).filter(a => a.distNm <= qc.r);
-        // 중계 서버 저장본이면 실제 자료 시각(지금 - 저장본 나이)으로: 'N초 전' 표시와 60초 넘으면 회색(stale)
-        Object.assign(st, { source: res.source, relay: res.relay, t: d.now() - (res.savedAgeSec || 0) * 1000, error: null, errors: res.errors || [] });
+        // 'N초 전' 표시와 60초 넘으면 회색(stale)은 실제 자료 시각 기준
+        Object.assign(st, { source: res.source, relay: res.relay, t: dataT, error: null, errors: res.errors || [] });
         const now = st.t;
         for (const a of st.list) {
           const tr = st.trails[a.hex] || (st.trails[a.hex] = []);

@@ -31,10 +31,15 @@
  *   OPENSKY_CLIENT_ID, OPENSKY_CLIENT_SECRET : OpenSky API 클라이언트(Secret으로). 없으면 OpenSky는 익명으로 시도
  */
 const DEFAULT_ORIGIN = 'https://wdp2j569cc-sys.github.io';
-const TIMEOUT_MS = 8000;
+const TIMEOUT_MS = 3000;     // 소스 하나를 기다리는 최대 시간. 3곳 × 3초 = 9초 < 앱이 중계 서버를 기다리는 12초
 const CACHE_SEC = 8;          // 같은 위치 요청은 8초 동안 저장본 (앱은 10초마다 요청 → 상위 서버 요청 수 줄이기)
 const LAST_GOOD_SEC = 90;     // 모든 소스 실패 때 대신 줄 마지막 성공 결과의 최대 나이 (그 이상이면 실패로 알림). 앱은 60초 넘으면 회색(지연)으로 표시
 const RETRY_MS = 1500;        // adsb.lol 이 429(요청 제한)면 이만큼 기다렸다 한 번 더
+const TOTAL_MS = 10000;       // /traffic 한 번에 쓸 시간 예산 (앱은 12초 뒤 포기). 재시도는 이 안에 끝날 때만
+export const TRAFFIC_BUDGET = { sourceTimeoutMs: TIMEOUT_MS, retryMs: RETRY_MS, totalMs: TOTAL_MS };
+export const retryAllowed = elapsedMs => elapsedMs + RETRY_MS + TIMEOUT_MS <= TOTAL_MS;
+// Cache API 가 효과 없는 환경(문서상 workers.dev 일부)에서도 쓰도록, 같은 실행 환경(isolate) 안에 마지막 성공 결과도 둠
+const lastGoodMem = new Map();
 let osToken = null, osExp = 0;
 let lastDispatch = null; // KV가 없을 때 같은 인스턴스 안에서만 유지
 const MIN_GAP_MS = 50 * 60 * 1000;     // 수집 요청 최소 간격
@@ -91,9 +96,10 @@ export default {
     const lastKey = new Request(cacheKey.url.replace('/traffic/', '/traffic-last/'));
     const out = await getTraffic(q, env);
     if (!out.ok) {
-      const last = cache ? await cache.match(lastKey) : null;
-      if (last) {
-        const j = await last.json(), age = Math.round((Date.now() - j.time) / 1000);
+      const hit = cache ? await cache.match(lastKey) : null;
+      const lastText = hit ? await hit.text() : lastGoodMem.get(lastKey.url);
+      if (lastText) {
+        const j = JSON.parse(lastText), age = Math.round((Date.now() - j.time) / 1000);
         if (age <= LAST_GOOD_SEC) {
           const body = JSON.stringify({ aircraft: j.aircraft, source: `${j.source}, ${age}초 전 저장본`, errors: out.errors, time: j.time, savedAgeSec: age });
           return new Response(body, { status: 200, headers: Object.assign({ 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Cache': 'LAST' }, cors) });
@@ -102,6 +108,8 @@ export default {
       return json({ error: '모든 ADS-B 소스 실패', errors: out.errors, time: Date.now() }, 502, cors);
     }
     const body = JSON.stringify({ aircraft: out.aircraft, source: out.source, errors: out.errors, time: Date.now() });
+    lastGoodMem.delete(lastKey.url); lastGoodMem.set(lastKey.url, body);
+    if (lastGoodMem.size > 50) lastGoodMem.delete(lastGoodMem.keys().next().value);   // 오래된 위치부터 버림
     if (cache) {
       const put = Promise.all([
         cache.put(cacheKey, new Response(body, { headers: { 'Content-Type': 'application/json', 'Cache-Control': `max-age=${CACHE_SEC}` } })),
@@ -363,6 +371,7 @@ async function openSkyToken(env) {
   return osToken;
 }
 async function getTraffic(q, env) {
+  const t0 = Date.now();
   // OpenSky 는 키 없이 Worker 에서 부르면 매번 시간초과(약 8초) → 키가 있을 때만 시도
   const skip = env.OPENSKY_CLIENT_ID ? [] : ['OpenSky'];
   const opts = memory => ({
@@ -375,7 +384,7 @@ async function getTraffic(q, env) {
   } catch (e) {
     const errors = e.errors || [e.message];
     // adsb.lol 요청 제한(429)은 잠깐이면 풀리는 때가 많음 → 한 번만 다시
-    if (errors.some(x => /^adsb\.lol: HTTP 429/.test(x))) {
+    if (errors.some(x => /^adsb\.lol: HTTP 429/.test(x)) && retryAllowed(Date.now() - t0)) {
       await new Promise(r => setTimeout(r, RETRY_MS));
       try {
         const out = await CORE.fetchTraffic(q, opts({ blocked: new Set(CORE.SOURCES.filter(n => n !== 'adsb.lol')), pref: null }));
@@ -465,14 +474,24 @@ function peekStamp(buf) {
   try { return m ? keyStamp(m[1]) : null; } catch (e) { return null; }
 }
 // GitHub Actions가 함께 올린 <파일>.gz 를 그대로 씀(압축 CPU 0). gzip 머리(1f 8b)와 끝 4바이트(원래 길이)가 맞을 때만. 아니면 null
-async function githubGz(url, size, fetchImpl) {
+async function githubGz(url, buf, fetchImpl) {
   try {
     const r = await fetchImpl(url + '.gz', { headers: { 'User-Agent': 'notam-traffic-relay/3.2' }, cf: { cacheTtl: 0 }, signal: AbortSignal.timeout(20000) });
     if (!r.ok) return null;
     const z = await r.arrayBuffer(), b = new Uint8Array(z);
     if (b.length < 18 || b[0] !== 0x1f || b[1] !== 0x8b) return null;
-    return new DataView(z).getUint32(b.length - 4, true) === size % 2 ** 32 ? z : null;
+    const dv = new DataView(z);
+    if (dv.getUint32(b.length - 4, true) !== buf.byteLength % 2 ** 32) return null;
+    // 길이가 같아도 이전 판일 수 있음(GitHub 캐시) → gzip 꼬리의 CRC32 를 받은 원본과 비교
+    return dv.getUint32(b.length - 8, true) === crc32(new Uint8Array(buf)) ? z : null;
   } catch (e) { return null; }
+}
+let CRC_T = null;
+function crc32(u8) {
+  if (!CRC_T) { CRC_T = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; CRC_T[n] = c >>> 0; } }
+  let c = 0xffffffff;
+  for (let i = 0; i < u8.length; i++) c = CRC_T[(c ^ u8[i]) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
 }
 
 /**
@@ -499,7 +518,7 @@ export async function archiveData(env, fetchImpl = fetch) {
       const stamp = keyStamp(stampOf(kind, d));
       if (prev.stamp === stamp) { next[kind] = Object.assign({}, prev, { checkedAt: at, error: null }); continue; }
       const meta = kind === 'notams' ? { count: d.notams.length, failed: (d.failedLocations || []).length } : { package: d.package || null };
-      const gh = await githubGz(url, buf.byteLength, fetchImpl);
+      const gh = await githubGz(url, buf, fetchImpl);
       const z = gh || await gzip(text);
       await env.NOTAM_KV.put(`${kind}:hist:${stamp}`, z, Object.assign({ metadata: meta }, kind === 'notams' ? { expirationTtl: KEEP_NOTAMS_SEC } : {}));
       await env.NOTAM_KV.put(`${kind}:latest`, text, { metadata: Object.assign({ stamp }, meta) });

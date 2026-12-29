@@ -88,6 +88,12 @@ test('보관 CPU 줄이기: GitHub가 올린 .gz 를 그대로 기록본으로, 
   r = await W.archiveData(env, src({ notams: n2, aip: a1, notamsGz: gzipSync(n1) }));
   assert.equal(r.notams.gzBy, 'worker');
   assert.equal(JSON.parse(gunzipSync(Buffer.from(env.NOTAM_KV.m.get('notams:hist:2026-12-12T03:00:00Z').v)).toString()).notams.length, 6);
+  // 길이는 같지만 내용이 다른 .gz (GitHub 캐시에 남은 이전 판) → CRC 가 달라 버림
+  const n2b = notams('2026-12-12T03:30:00Z', 6), n2old = notams('2026-12-12T03:00:00Z', 6);
+  assert.equal(n2b.length, n2old.length);
+  r = await W.archiveData(env, src({ notams: n2b, aip: a1, notamsGz: gzipSync(n2old) }));
+  assert.equal(r.notams.gzBy, 'worker');
+  assert.equal(JSON.parse(gunzipSync(Buffer.from(env.NOTAM_KV.m.get('notams:hist:2026-12-12T03:30:00Z').v)).toString()).updated, '2026-12-12T03:30:00Z');
   const n3 = notams('2026-12-12T04:00:00Z', 2);
   r = await W.archiveData(env, src({ notams: n3, aip: a1, notamsGz: n3 }));
   assert.equal(r.notams.gzBy, 'worker');

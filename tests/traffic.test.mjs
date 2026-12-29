@@ -200,7 +200,7 @@ test('중계 서버: 모두 실패하면 502, 다른 출처 403, 잘못된 값 4
   const real = globalThis.fetch;
   globalThis.fetch = async () => ({ ok: false, status: 500 });
   try {
-    assert.equal((await call('/traffic?lat=36.5&lon=127.2&r=25')).status, 502);
+    assert.equal((await call('/traffic?lat=36.49&lon=127.19&r=25')).status, 502);   // 앞 시험의 저장본이 없는 위치
     assert.equal((await call('/traffic?lat=36.5&lon=127.2&r=25', 'https://evil.example')).status, 403);
     assert.equal((await call('/traffic?lat=999&lon=127.2')).status, 400);
     assert.equal((await call('/', null)).status, 200);
@@ -267,10 +267,41 @@ test('추적기: 중계 서버 저장본은 실제 자료 시각으로 (N초 전
   const q = { ref: REF, alertNm: 5, alertFt: 10000, relayUrl: 'https://relay.test' };
   let s = await tr.poll(q);
   assert.equal(s.ageSec, 0); assert.equal(s.stale, false);
-  clock += 10e3; saved = 40; s = await tr.poll(q);
+  clock += 40e3; saved = 40; s = await tr.poll(q);                    // 같은 자료(40초 전 저장본)
   assert.equal(s.ageSec, 40); assert.equal(s.stale, false); assert.match(s.source, /40초 전 저장본/);
-  clock += 10e3; saved = 75; s = await tr.poll(q);
+  clock += 35e3; saved = 75; s = await tr.poll(q);
   assert.equal(s.ageSec, 75); assert.equal(s.stale, true);
+});
+test('중계 서버: 시간 예산 — 앱이 기다리는 12초 안에 끝나도록 재시도는 남은 시간이 있을 때만', async () => {
+  const M = await import('../worker/traffic-worker.js');
+  assert.equal(M.retryAllowed(500), true);                 // 빨리 실패(429·403)했으면 재시도
+  assert.equal(M.retryAllowed(6000), false);               // 이미 오래 걸렸으면 바로 저장본/실패
+  assert.ok(M.TRAFFIC_BUDGET.sourceTimeoutMs * 3 < 10000);  // 소스 3곳이 모두 시간초과여도 앱 제한(12초) 안
+  assert.ok(M.TRAFFIC_BUDGET.sourceTimeoutMs * 3 + M.TRAFFIC_BUDGET.retryMs + M.TRAFFIC_BUDGET.sourceTimeoutMs > 10000);   // 그래서 재시도는 예산 검사 필요
+});
+test('중계 서버: Cache API 가 동작하지 않아도(workers.dev) 같은 실행 환경 안의 마지막 성공 결과를 저장본으로', async () => {
+  const real = globalThis.fetch, realCaches = globalThis.caches;
+  globalThis.caches = { default: { async match() { return undefined; }, async put() {} } };   // 아무 효과 없는 캐시
+  let up = true;
+  globalThis.fetch = async url => up ? ok({ ac: [ac('m1', 36.6, 127.3, 2500)] }) : { ok: false, status: 403 };
+  try {
+    assert.equal((await call('/traffic?lat=36.61&lon=127.31&r=20')).status, 200);
+    up = false;
+    const res = await call('/traffic?lat=36.61&lon=127.31&r=20');
+    assert.equal(res.status, 200); assert.equal(res.headers.get('x-cache'), 'LAST');
+    assert.equal((await res.json()).aircraft[0].hex, 'm1');
+  } finally { globalThis.fetch = real; globalThis.caches = realCaches; }
+});
+test('추적기: 이미 받은 것보다 오래된 중계 저장본은 쓰지 않음 (항적이 거꾸로 가지 않게)', async () => {
+  let clock = Date.UTC(2026, 11, 29, 12), saved = 0, lat = 37.0;
+  const fetch = async () => ok({ aircraft: [{ hex: 'a1', lat, lon: 127.0, alt: 3000 }], source: 'adsb.lol', errors: [], savedAgeSec: saved || undefined });
+  const tr = T.createTracker({ fetch, now: () => clock });
+  const q = { ref: REF, alertNm: 5, alertFt: 10000, relayUrl: 'https://relay.test' };
+  await tr.poll(q);
+  clock += 10e3; lat = 37.01; let s = await tr.poll(q);                 // 새 위치
+  clock += 10e3; lat = 37.0; saved = 20; s = await tr.poll(q);          // 20초 전(첫 위치) 저장본 → 무시
+  assert.equal(s.aircraft[0].lat, 37.01); assert.equal(s.aircraft[0].trail.length, 2); assert.equal(s.ageSec, 10);
+  assert.match(s.error, /오래된 저장본/);
 });
 test('중계 서버: 예약 실행이 GitHub 수집을 1회 요청, 토큰 없으면 요청 안 함, /status 표시', async () => {
   const M = await import('../worker/traffic-worker.js');
