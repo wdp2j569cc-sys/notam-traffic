@@ -278,25 +278,23 @@ function peekHead(kind, buf) {
   if (!p) return null;
   return { stamp, meta: { package: p[1] === 'null' ? null : p[1].slice(1, -1) } };
 }
-// GitHub Actions가 함께 올린 <파일>.gz 를 그대로 씀(압축 CPU 0). gzip 머리(1f 8b)와 끝 4바이트(원래 길이)가 맞을 때만. 아니면 null
+// GitHub Actions가 함께 올린 <파일>.gz 를 그대로 씀(압축 CPU 0). gzip 머리·원래 길이가 맞고, 풀었을 때 원본과 SHA-256 이 같을 때만. 아니면 null
 async function githubGz(url, buf, fetchImpl) {
   try {
     const r = await fetchImpl(url + '.gz', { headers: { 'User-Agent': 'notam-traffic-relay/3.2' }, cf: { cacheTtl: 0 }, signal: AbortSignal.timeout(20000) });
     if (!r.ok) return null;
     const z = await r.arrayBuffer(), b = new Uint8Array(z);
     if (b.length < 18 || b[0] !== 0x1f || b[1] !== 0x8b) return null;
-    const dv = new DataView(z);
-    if (dv.getUint32(b.length - 4, true) !== buf.byteLength % 2 ** 32) return null;
-    // 길이가 같아도 이전 판일 수 있음(GitHub 캐시) → gzip 꼬리의 CRC32 를 받은 원본과 비교
-    return dv.getUint32(b.length - 8, true) === crc32(new Uint8Array(buf)) ? z : null;
+    if (new DataView(z).getUint32(b.length - 4, true) !== buf.byteLength % 2 ** 32) return null;   // 원래 길이 먼저(싼 검사)
+    // 길이가 같아도 이전 판일 수 있음(GitHub 캐시) → 내장 기능으로 풀어서 원본과 SHA-256 비교.
+    // JS 로 CRC 를 직접 계산하면 매시 처음 실행(최적화 전)에 약 10 ms 가 들어 무료 CPU 한도를 넘김
+    const raw = await new Response(new Blob([z]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
+    if (raw.byteLength !== buf.byteLength) return null;
+    const [h1, h2] = await Promise.all([crypto.subtle.digest('SHA-256', raw), crypto.subtle.digest('SHA-256', buf)]);
+    const x = new Uint8Array(h1), y = new Uint8Array(h2);
+    for (let k = 0; k < 32; k++) if (x[k] !== y[k]) return null;
+    return z;
   } catch (e) { return null; }
-}
-let CRC_T = null;
-function crc32(u8) {
-  if (!CRC_T) { CRC_T = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; CRC_T[n] = c >>> 0; } }
-  let c = 0xffffffff;
-  for (let i = 0; i < u8.length; i++) c = CRC_T[(c ^ u8[i]) & 0xff] ^ (c >>> 8);
-  return (c ^ 0xffffffff) >>> 0;
 }
 
 /**
