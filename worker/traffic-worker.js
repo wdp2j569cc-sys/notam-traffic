@@ -9,6 +9,7 @@
  * GET /traffic?lat=36.5&lon=127.2&r=25
  *   → 200 { aircraft:[{hex, flight, reg, type, lat, lon, alt, ground, gs, track, vr, squawk, src}], source, errors, time }
  *   → 502 { error, errors }   모든 소스가 실패하면 (빈 목록을 '항공기 없음'으로 오해하지 않도록 오류로 돌려줌)
+ *     단, 같은 위치의 마지막 성공 결과가 60초 안이면 그것을 200으로 줌 (source 에 "N초 전 저장본", savedAgeSec)
  * GET /  (또는 /status) → 상태 확인 + NOTAM 수집 예약 상태 + 보관 상태
  * GET /notams.json, /aip.json → 보관한 최신 사본 (앱이 GitHub에서 못 받을 때 쓰는 예비 경로)
  * GET /archive?kind=notams&date=2026-12-12 → 그날 보관한 사본 시각 목록
@@ -31,7 +32,8 @@
  */
 const DEFAULT_ORIGIN = 'https://wdp2j569cc-sys.github.io';
 const TIMEOUT_MS = 8000;
-const CACHE_SEC = 5;
+const CACHE_SEC = 8;          // 같은 위치 요청은 8초 동안 저장본 (앱은 10초마다 요청 → 상위 서버 요청 수 줄이기)
+const LAST_GOOD_SEC = 60;     // 모든 소스 실패 때 대신 줄 마지막 성공 결과의 최대 나이 (그 이상이면 실패로 알림)
 let osToken = null, osExp = 0;
 let lastDispatch = null; // KV가 없을 때 같은 인스턴스 안에서만 유지
 const MIN_GAP_MS = 50 * 60 * 1000;     // 수집 요청 최소 간격
@@ -77,18 +79,33 @@ export default {
     let q;
     try { q = params(url); } catch (e) { return json({ error: e.message }, 400, cors); }
 
-    // 같은 조건의 요청은 5초 동안 저장본 사용 (상위 서버 부담·요청 제한 회피)
+    // 같은 조건의 요청은 CACHE_SEC 동안 저장본 사용 (상위 서버 부담·요청 제한 회피)
     const cacheKey = new Request(`https://cache.local/traffic/${q.lat.toFixed(2)}/${q.lon.toFixed(2)}/${q.r}`);
     const cache = typeof caches !== 'undefined' ? caches.default : null;
     if (cache) {
       const hit = await cache.match(cacheKey);
       if (hit) { const body = await hit.text(); return new Response(body, { status: 200, headers: Object.assign({ 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Cache': 'HIT' }, cors) }); }
     }
+    // 마지막 성공 결과: 모든 소스가 실패하면(adsb.lol 요청 제한 429 등) LAST_GOOD_SEC 안의 것을 대신 줌
+    const lastKey = new Request(cacheKey.url.replace('/traffic/', '/traffic-last/'));
     const out = await getTraffic(q, env);
-    if (!out.ok) return json({ error: '모든 ADS-B 소스 실패', errors: out.errors, time: Date.now() }, 502, cors);
+    if (!out.ok) {
+      const last = cache ? await cache.match(lastKey) : null;
+      if (last) {
+        const j = await last.json(), age = Math.round((Date.now() - j.time) / 1000);
+        if (age <= LAST_GOOD_SEC) {
+          const body = JSON.stringify({ aircraft: j.aircraft, source: `${j.source}, ${age}초 전 저장본`, errors: out.errors, time: j.time, savedAgeSec: age });
+          return new Response(body, { status: 200, headers: Object.assign({ 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Cache': 'LAST' }, cors) });
+        }
+      }
+      return json({ error: '모든 ADS-B 소스 실패', errors: out.errors, time: Date.now() }, 502, cors);
+    }
     const body = JSON.stringify({ aircraft: out.aircraft, source: out.source, errors: out.errors, time: Date.now() });
     if (cache) {
-      const put = cache.put(cacheKey, new Response(body, { headers: { 'Content-Type': 'application/json', 'Cache-Control': `max-age=${CACHE_SEC}` } }));
+      const put = Promise.all([
+        cache.put(cacheKey, new Response(body, { headers: { 'Content-Type': 'application/json', 'Cache-Control': `max-age=${CACHE_SEC}` } })),
+        cache.put(lastKey, new Response(body, { headers: { 'Content-Type': 'application/json', 'Cache-Control': `max-age=${LAST_GOOD_SEC + 30}` } }))
+      ]);
       if (ctx.waitUntil) ctx.waitUntil(put); else await put;
     }
     return new Response(body, { status: 200, headers: Object.assign({ 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Cache': 'MISS' }, cors) });

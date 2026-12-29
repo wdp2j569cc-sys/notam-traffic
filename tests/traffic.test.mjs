@@ -184,6 +184,32 @@ test('중계 서버: 모두 실패하면 502, 다른 출처 403, 잘못된 값 4
     assert.equal((await call('/traffic?lat=1&lon=1', ORIGIN, 'OPTIONS')).status, 204);
   } finally { globalThis.fetch = real; }
 });
+test('중계 서버: 모든 소스 실패(429 등) 때 60초 안의 마지막 성공 결과를 저장본으로, 그보다 오래되면 502', async () => {
+  const real = globalThis.fetch, realCaches = globalThis.caches, realNow = Date.now;
+  const store = new Map();       // 가짜 caches.default (max-age 지원)
+  globalThis.caches = { default: {
+    async match(req) { const e = store.get(req.url); if (!e || Date.now() > e.exp) return undefined; return new Response(e.body); },
+    async put(req, res) { const sec = +((res.headers.get('Cache-Control') || '').match(/max-age=(\d+)/) || [])[1] || 0; store.set(req.url, { body: await res.text(), exp: Date.now() + sec * 1000 }); }
+  } };
+  let t = 1_800_000_000_000, up = true;
+  Date.now = () => t;
+  globalThis.fetch = async url => up ? ok({ ac: [ac('w1', 36.5, 127.2, 3500)] }) : { ok: false, status: 429 };
+  try {
+    let j = await (await call('/traffic?lat=36.5&lon=127.2&r=25')).json();
+    assert.equal(j.source, 'adsb.lol');
+    up = false; t += 20e3;                                            // 20초 뒤 모두 실패
+    let res = await call('/traffic?lat=36.5&lon=127.2&r=25');
+    assert.equal(res.status, 200); assert.equal(res.headers.get('x-cache'), 'LAST');
+    j = await res.json();
+    assert.equal(j.aircraft.length, 1); assert.equal(j.savedAgeSec, 20); assert.match(j.source, /adsb\.lol, 20초 전 저장본/); assert.match(j.errors[0], /429/);
+    // 앱 쪽: 저장본도 정상 응답으로 받고 출처에 저장본 표시
+    const app = await C.fetchTraffic({ lat: 36.5, lon: 127.2, r: 25 }, { relayUrl: 'https://relay.test', fetch: (u, i) => W.fetch(new Request(u, { headers: { Origin: ORIGIN } }), {}, {}) });
+    assert.equal(app.relay, true); assert.match(app.source, /저장본/); assert.equal(app.aircraft.length, 1);
+    t += 45e3;                                                        // 마지막 성공 65초 뒤 → 실패로 알림
+    assert.equal((await call('/traffic?lat=36.5&lon=127.2&r=25')).status, 502);
+    assert.equal((await call('/traffic?lat=35.1&lon=129.0&r=25')).status, 502);   // 다른 위치는 저장본 없음
+  } finally { globalThis.fetch = real; globalThis.caches = realCaches; Date.now = realNow; }
+});
 test('중계 서버: 예약 실행이 GitHub 수집을 1회 요청, 토큰 없으면 요청 안 함, /status 표시', async () => {
   const M = await import('../worker/traffic-worker.js');
   const calls = [];
