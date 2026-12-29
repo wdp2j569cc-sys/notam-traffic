@@ -303,6 +303,15 @@ test('추적기: 이미 받은 것보다 오래된 중계 저장본은 쓰지 �
   assert.equal(s.aircraft[0].lat, 37.01); assert.equal(s.aircraft[0].trail.length, 2); assert.equal(s.ageSec, 10);
   assert.match(s.error, /오래된 저장본/);
 });
+test('추적기: 방금 받은 것과 같은 자료의 저장본은 초 단위 반올림·응답 지연 차이(1초 안팎)로 거절하지 않음', async () => {
+  let clock = Date.UTC(2026, 11, 29, 13), saved = 0;
+  const fetch = async () => ok({ aircraft: [{ hex: 'a1', lat: 37.0, lon: 127.0, alt: 3000 }], source: 'adsb.lol', errors: [], savedAgeSec: saved || undefined });
+  const tr = T.createTracker({ fetch, now: () => clock });
+  const q = { ref: REF, alertNm: 5, alertFt: 10000, relayUrl: 'https://relay.test' };
+  await tr.poll(q);                                       // 새 자료, 앱이 받은 시각 = clock
+  clock += 10e3; saved = 11; const s = await tr.poll(q);  // 같은 자료인데 서버 기준 나이가 11초(응답 지연 차이)
+  assert.equal(s.error, null); assert.equal(s.ageSec, 11);
+});
 test('중계 서버: 예약 실행이 GitHub 수집을 1회 요청, 토큰 없으면 요청 안 함, /status 표시', async () => {
   const M = await import('../worker/traffic-worker.js');
   const calls = [];
