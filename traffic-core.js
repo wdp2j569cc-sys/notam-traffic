@@ -70,7 +70,8 @@
         if (!j || !Array.isArray(j.aircraft)) throw new Error('응답 형식 오류');
         // 예전 중계 서버는 모든 소스 실패 시 빈 목록 + source '없음'을 돌려줌 → '항공기 없음'으로 오해하지 않게 실패로 처리
         if (!j.aircraft.length && (!j.source || j.source === '없음')) throw new Error('중계 서버의 모든 소스 실패' + (j.errors && j.errors.length ? ' (' + j.errors.slice(0, 2).join(', ') + ')' : ''));
-        return { aircraft: readsb(j.aircraft, j.source || '중계 서버'), source: `중계 서버(${j.source || '?'})`, errors: Array.isArray(j.errors) ? j.errors : [], relay: true };
+        return { aircraft: readsb(j.aircraft, j.source || '중계 서버'), source: `중계 서버(${j.source || '?'})`, errors: Array.isArray(j.errors) ? j.errors : [], relay: true,
+          savedAgeSec: Math.max(0, +j.savedAgeSec || 0) };   // 중계 서버가 준 저장본의 나이(초)
       } catch (e) { errors.push(`중계 서버: ${why(e)}`); }
     }
     const mem = d.memory || { blocked: new Set() };

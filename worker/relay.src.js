@@ -8,7 +8,7 @@
  * GET /traffic?lat=36.5&lon=127.2&r=25
  *   → 200 { aircraft:[{hex, flight, reg, type, lat, lon, alt, ground, gs, track, vr, squawk, src}], source, errors, time }
  *   → 502 { error, errors }   모든 소스가 실패하면 (빈 목록을 '항공기 없음'으로 오해하지 않도록 오류로 돌려줌)
- *     단, 같은 위치의 마지막 성공 결과가 60초 안이면 그것을 200으로 줌 (source 에 "N초 전 저장본", savedAgeSec)
+ *     단, 같은 위치의 마지막 성공 결과가 90초 안이면 그것을 200으로 줌 (source 에 "N초 전 저장본", savedAgeSec)
  * GET /  (또는 /status) → 상태 확인 + NOTAM 수집 예약 상태 + 보관 상태
  * GET /notams.json, /aip.json → 보관한 최신 사본 (앱이 GitHub에서 못 받을 때 쓰는 예비 경로)
  * GET /archive?kind=notams&date=2026-12-12 → 그날 보관한 사본 시각 목록
@@ -32,7 +32,8 @@
 const DEFAULT_ORIGIN = 'https://wdp2j569cc-sys.github.io';
 const TIMEOUT_MS = 8000;
 const CACHE_SEC = 8;          // 같은 위치 요청은 8초 동안 저장본 (앱은 10초마다 요청 → 상위 서버 요청 수 줄이기)
-const LAST_GOOD_SEC = 60;     // 모든 소스 실패 때 대신 줄 마지막 성공 결과의 최대 나이 (그 이상이면 실패로 알림)
+const LAST_GOOD_SEC = 90;     // 모든 소스 실패 때 대신 줄 마지막 성공 결과의 최대 나이 (그 이상이면 실패로 알림). 앱은 60초 넘으면 회색(지연)으로 표시
+const RETRY_MS = 1500;        // adsb.lol 이 429(요청 제한)면 이만큼 기다렸다 한 번 더
 let osToken = null, osExp = 0;
 let lastDispatch = null; // KV가 없을 때 같은 인스턴스 안에서만 유지
 const MIN_GAP_MS = 50 * 60 * 1000;     // 수집 요청 최소 간격
@@ -144,14 +145,27 @@ async function openSkyToken(env) {
   return osToken;
 }
 async function getTraffic(q, env) {
+  // OpenSky 는 키 없이 Worker 에서 부르면 매번 시간초과(약 8초) → 키가 있을 때만 시도
+  const skip = env.OPENSKY_CLIENT_ID ? [] : ['OpenSky'];
+  const opts = memory => ({
+    fetch: (u, i) => fetch(u, i), timeoutMs: TIMEOUT_MS, memory,
+    headers: { 'User-Agent': 'notam-traffic-relay/3.3', 'Accept': 'application/json' },
+    headersFor: async name => { if (name !== 'OpenSky') return null; const t = await openSkyToken(env).catch(() => null); return t ? { Authorization: `Bearer ${t}` } : null; }
+  });
   try {
-    const out = await CORE.fetchTraffic(q, {
-      fetch: (u, i) => fetch(u, i), timeoutMs: TIMEOUT_MS,
-      headers: { 'User-Agent': 'notam-traffic-relay/3.0', 'Accept': 'application/json' },
-      headersFor: async name => { if (name !== 'OpenSky') return null; const t = await openSkyToken(env).catch(() => null); return t ? { Authorization: `Bearer ${t}` } : null; }
-    });
-    return Object.assign({ ok: true }, out);
-  } catch (e) { return { ok: false, errors: e.errors || [e.message] }; }
+    return Object.assign({ ok: true }, await CORE.fetchTraffic(q, opts({ blocked: new Set(skip), pref: null })));
+  } catch (e) {
+    const errors = e.errors || [e.message];
+    // adsb.lol 요청 제한(429)은 잠깐이면 풀리는 때가 많음 → 한 번만 다시
+    if (errors.some(x => /^adsb\.lol: HTTP 429/.test(x))) {
+      await new Promise(r => setTimeout(r, RETRY_MS));
+      try {
+        const out = await CORE.fetchTraffic(q, opts({ blocked: new Set(CORE.SOURCES.filter(n => n !== 'adsb.lol')), pref: null }));
+        return Object.assign({ ok: true }, out, { errors: errors.concat(out.errors || []) });
+      } catch (e2) { errors.push(...(e2.errors || [e2.message]).map(x => x + ' (재시도)')); }
+    }
+    return { ok: false, errors };
+  }
 }
 
 // ───────── NOTAM 수집 정시 실행 요청 (GitHub workflow_dispatch) ─────────

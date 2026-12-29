@@ -1,6 +1,6 @@
 /* app.js — 내 주변 NOTAM 본체 (lock.js가 잠금 해제 후 불러옴) */
 'use strict';
-const APP_VER = 'v42';
+const APP_VER = 'v43';
 const VAPID_PUBLIC = SecureCore.push.VAPID_PUBLIC;
 const AIM_URL = 'https://aim.koca.go.kr';
 const AIP_TYPES = {
@@ -902,7 +902,7 @@ state.tAlertFt = store.get('nn_tAlertFt', 10000);
 state.relayUrl = store.get('nn_relayUrl', '');
 // 받기·근접 판정·항적·경보 전이는 traffic.js 추적기가 맡음. 여기서는 화면만
 const tracker = TRAFFIC.createTracker({ prefStore: { get: () => store.get('nn_trafSrc', null), set: v => store.set('nn_trafSrc', v) } });
-const traf = { timer: null, busy: false, layer: null, markers: {}, lines: {}, sel: null, popup: false, rebuilding: false };   // sel: 누른 항공기(항적 강조·이름표 유지)
+const traf = { timer: null, busy: false, layer: null, markers: {}, lines: {}, sel: null, popup: false, rebuilding: false, quick: null, quickN: 0 };   // sel: 누른 항공기(항적 강조·이름표 유지)
 const TRAF_EVERY = 10000;
 const trafficNowOk = () => { const [f, t] = windowRange(), n = Date.now(); return f <= n + 60e3 && t >= n - 60e3; };
 const altTxt = TRAFFIC.altText;
@@ -928,6 +928,10 @@ async function pollTraffic() {
     const snap = await tracker.poll({ ref: refShape(), relayUrl: state.relayUrl, alertNm: +state.tAlertNm || 5, alertFt: +state.tAlertFt || 10000,
       altLo: af.lo, altHi: af.hi, active: trafficNowOk() });
     if (snap.alertText) { toast(snap.alertText); if (navigator.vibrate) navigator.vibrate([200, 100, 200]); }
+    // 받기 실패(앱을 다시 연 직후 등)면 10초를 기다리지 않고 3초 뒤 다시, 연속 2번까지
+    clearTimeout(traf.quick);
+    if (snap.error && traf.quickN < 2) { traf.quickN++; traf.quick = setTimeout(pollTraffic, 3000); }
+    else if (!snap.error) traf.quickN = 0;
   } finally { traf.busy = false; }
   renderTraffic();
 }
@@ -937,7 +941,7 @@ function startTraffic() {
   pollTraffic();
   traf.timer = setInterval(pollTraffic, TRAF_EVERY);
 }
-function stopTraffic() { if (traf.timer) clearInterval(traf.timer); traf.timer = null; }
+function stopTraffic() { if (traf.timer) clearInterval(traf.timer); traf.timer = null; clearTimeout(traf.quick); traf.quickN = 0; }
 function renderTraffic() {
   const box = $('trafBox');
   $('trafficBtn').classList.toggle('main', state.trafficOn);
@@ -1218,7 +1222,7 @@ $('shareBtn').onclick = async () => {
 };
 $('pasteBtn').onclick = () => { state.pasted = $('paste').value; store.set('nn_paste', state.pasted); render(); };
 $('pasteClr').onclick = () => { $('paste').value = state.pasted = ''; store.set('nn_paste', ''); render(); };
-document.addEventListener('visibilitychange', () => { if (!document.hidden && !(window.SECURE && SECURE.locking)) { locate(); loadData(); if (state.trafficOn) pollTraffic(); } });
+document.addEventListener('visibilitychange', () => { if (!document.hidden && !(window.SECURE && SECURE.locking)) { locate(); loadData(); if (state.trafficOn) { traf.quickN = 0; pollTraffic(); } } });   // 다시 열면 빠른 재시도 횟수 초기화
 
 // ───────── 시작 ─────────
 applyHash();

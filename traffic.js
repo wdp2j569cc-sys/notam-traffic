@@ -113,7 +113,8 @@
         const res = await CORE.fetchTraffic(qc, { fetch: fetchImpl, now: d.now, relayUrl: q.relayUrl, memory: mem, init: d.init });
         if (!res.relay) { mem.pref = res.source; if (d.prefStore) d.prefStore.set(res.source); }
         st.list = assess(res.aircraft, q.ref, { alertNm: +q.alertNm || 5, altLo: q.altLo, altHi: q.altHi, alertFt: +q.alertFt || 10000 }).filter(a => a.distNm <= qc.r);
-        Object.assign(st, { source: res.source, relay: res.relay, t: d.now(), error: null, errors: res.errors || [] });
+        // 중계 서버 저장본이면 실제 자료 시각(지금 - 저장본 나이)으로: 'N초 전' 표시와 60초 넘으면 회색(stale)
+        Object.assign(st, { source: res.source, relay: res.relay, t: d.now() - (res.savedAgeSec || 0) * 1000, error: null, errors: res.errors || [] });
         const now = st.t;
         for (const a of st.list) {
           const tr = st.trails[a.hex] || (st.trails[a.hex] = []);
