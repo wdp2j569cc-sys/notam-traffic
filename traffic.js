@@ -43,6 +43,30 @@
     }).sort((x, y) => (y.alert - x.alert) || (x.distNm - y.distNm));
   }
 
+  /** 항적 색: 고도(ft) 구간별. 낮을수록 따뜻한 색, 높을수록 차가운 색 */
+  const ALT_COLORS = {
+    ground: '#9e9e9e', unknown: '#bdbdbd',
+    bands: [{ below: 1000, color: '#ff5722' }, { below: 3000, color: '#ff9800' }, { below: 6000, color: '#ffeb3b' }, { below: 10000, color: '#8bc34a' },
+      { below: 20000, color: '#00bcd4' }, { below: 30000, color: '#2979ff' }, { below: Infinity, color: '#d500f9' }]
+  };
+  function altColor(alt, ground) {
+    if (ground) return ALT_COLORS.ground;
+    if (alt == null || !Number.isFinite(+alt)) return ALT_COLORS.unknown;
+    if (+alt <= 0) return ALT_COLORS.bands[0].color;
+    return ALT_COLORS.bands.find(b => +alt < b.below).color;
+  }
+  /** 항적 [[lat,lon,alt]…] → 같은 색끼리 묶은 선 [{color, pts:[[lat,lon]…]}]. 두 점 사이 선은 나중 점의 고도 색, 조각끼리 끝점 공유 */
+  function trailSegments(trail) {
+    const out = [];
+    for (let i = 1; i < (trail || []).length; i++) {
+      const color = altColor(trail[i][2], trail[i][2] === 0), last = out[out.length - 1];   // 0 = 지상(추적기가 지상이면 0으로 기록)
+      const p = [trail[i][0], trail[i][1]];
+      if (last && last.color === color) last.pts.push(p);
+      else out.push({ color, pts: [[trail[i - 1][0], trail[i - 1][1]], p] });
+    }
+    return out;
+  }
+
   function altText(a) {
     if (a.ground) return '지상';
     if (a.alt == null) return '고도 ?';
@@ -56,12 +80,13 @@
   }
 
   /**
-   * 추적기. deps: {fetch?, now?, prefStore?: {get(), set(name)}, init?, trailMax=120, trailTtlMs=600e3, staleMs=60e3, marginNm=5}
+   * 추적기. deps: {fetch?, now?, prefStore?: {get(), set(name)}, init?, trailMax=180, trailTtlMs=1800e3, staleMs=60e3, marginNm=5}
+   * 항적: 10초마다 받으면 180점 = 약 30분. 점 = [lat, lon, 고도ft(지상이면 0, 모르면 null)]
    * poll(q) q = {ref, relayUrl?, alertNm, alertFt, altLo?, altHi?, active=true} → Snapshot (거부하지 않음)
    * Snapshot = {aircraft[{…, trail}], counts{total,alert,emergency}, newAlerts, alertText, source, relay, t, ageSec, stale, error, errors}
    */
   function createTracker(deps) {
-    const d = Object.assign({ now: Date.now, trailMax: 120, trailTtlMs: 600e3, staleMs: 60e3, marginNm: 5, init: { cache: 'no-store' } }, deps);
+    const d = Object.assign({ now: Date.now, trailMax: 180, trailTtlMs: 1800e3, staleMs: 60e3, marginNm: 5, init: { cache: 'no-store' } }, deps);
     const fetchImpl = d.fetch || ((...a) => fetch(...a));
     let st, mem, relay = null, inflight = null;
     function reset() {
@@ -71,7 +96,7 @@
     reset();
     function snapshot(active = true) {
       const now = d.now(), ageSec = st.t ? Math.round((now - st.t) / 1000) : null;
-      const list = active ? st.list.map(a => Object.assign({}, a, { trail: (st.trails[a.hex] || []).map(p => [p[0], p[1]]) })) : [];
+      const list = active ? st.list.map(a => Object.assign({}, a, { trail: (st.trails[a.hex] || []).map(p => [p[0], p[1], p[3]]) })) : [];
       return {
         aircraft: list, counts: { total: list.length, alert: list.filter(a => a.alert).length, emergency: list.filter(a => a.emergency).length },
         newAlerts: st.newAlerts, alertText: alertTextOf(st.newAlerts), source: st.source, relay: st.relay, t: st.t, ageSec,
@@ -93,7 +118,7 @@
         for (const a of st.list) {
           const tr = st.trails[a.hex] || (st.trails[a.hex] = []);
           const last = tr[tr.length - 1];
-          if (!last || last[0] !== a.lat || last[1] !== a.lon) tr.push([a.lat, a.lon, now]);
+          if (!last || last[0] !== a.lat || last[1] !== a.lon) tr.push([a.lat, a.lon, now, a.ground ? 0 : a.alt == null ? null : a.alt]);
           if (tr.length > d.trailMax) tr.shift();
           if ((a.alert || a.emergency) && !st.alerted.has(a.hex)) { st.alerted.add(a.hex); st.newAlerts.push(a); }
         }
@@ -115,7 +140,7 @@
     };
   }
 
-  const api = { createTracker, assess, queryCircle, altText, EMERG };
+  const api = { createTracker, assess, queryCircle, altText, altColor, trailSegments, ALT_COLORS, EMERG };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.TRAFFIC = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

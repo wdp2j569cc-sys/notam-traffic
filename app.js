@@ -1,6 +1,6 @@
 /* app.js — 내 주변 NOTAM 본체 (lock.js가 잠금 해제 후 불러옴) */
 'use strict';
-const APP_VER = 'v41';
+const APP_VER = 'v42';
 const VAPID_PUBLIC = SecureCore.push.VAPID_PUBLIC;
 const AIM_URL = 'https://aim.koca.go.kr';
 const AIP_TYPES = {
@@ -327,7 +327,7 @@ function initMap() {
   layers = { ref: L.layerGroup().addTo(map), notam: L.layerGroup().addTo(map) };
   pickLayer = L.layerGroup().addTo(map);
   initAipLayers();
-  map.on('zoomend', () => $('map').classList.toggle('zlow', map.getZoom() < 9));
+  map.on('zoomend', () => { $('map').classList.toggle('zlow', map.getZoom() < 9); if (state.trafficOn) setTimeout(renderTraffic, 0); });   // 이름표는 줌 11 이상에서 모두 표시
   $('map').classList.toggle('zlow', map.getZoom() < 9);
   map.on('click', e => {
     if (!state.picking) return;
@@ -902,7 +902,7 @@ state.tAlertFt = store.get('nn_tAlertFt', 10000);
 state.relayUrl = store.get('nn_relayUrl', '');
 // 받기·근접 판정·항적·경보 전이는 traffic.js 추적기가 맡음. 여기서는 화면만
 const tracker = TRAFFIC.createTracker({ prefStore: { get: () => store.get('nn_trafSrc', null), set: v => store.set('nn_trafSrc', v) } });
-const traf = { timer: null, busy: false, layer: null, markers: {} };
+const traf = { timer: null, busy: false, layer: null, markers: {}, lines: {}, sel: null, popup: false, rebuilding: false };   // sel: 누른 항공기(항적 강조·이름표 유지)
 const TRAF_EVERY = 10000;
 const trafficNowOk = () => { const [f, t] = windowRange(), n = Date.now(); return f <= n + 60e3 && t >= n - 60e3; };
 const altTxt = TRAFFIC.altText;
@@ -949,7 +949,8 @@ function renderTraffic() {
   else if (snap.error && stale) st = `<span class="bad">⚠︎ 항공기 정보를 받지 못했습니다 (${esc(snap.error)}).</span><br>${esc(snap.errors.slice(0, 3).join(' · '))}<br>${state.relayUrl ? '<b>중계 서버</b>도 응답하지 않았습니다. 중계 서버 주소와 Cloudflare 배포 상태를 확인하세요.' : '아이폰 Safari가 공개 서버 직접 접속을 막고 있습니다. <a href="#" id="relayGo" style="color:var(--acc)">⚙︎ 중계 서버 만들기</a>(무료, 약 5분) 후 주소를 넣으면 받을 수 있습니다.'}`;
   else if (!snap.t) st = '받는 중…';
   else st = `${stale ? '<span class="warn">⚠︎ 갱신 지연 · </span>' : ''}${esc(snap.source)} · ${kstStr(snap.t)} KST 기준(${age}초 전) · 10초마다 갱신` +
-    (snap.error ? ` · <span class="warn">최근 받기 실패</span>` : '') + '<br>ADS-B를 송출하는 항공기만 보입니다 (군용기·소형기·드론 상당수 미표시). 관제 정보를 대체하지 않습니다.';
+    (snap.error ? ` · <span class="warn">최근 받기 실패</span>` : '') + '<br>ADS-B를 송출하는 항공기만 보입니다 (군용기·소형기·드론 상당수 미표시). 관제 정보를 대체하지 않습니다.' +
+    `<br><span class="small">항적 색(고도): ${altLegend()} · 항공기를 누르면 그 항적만 강조</span>`;
   $('trafStatus').innerHTML = st;
   const go = document.getElementById('relayGo');
   if (go) go.onclick = e => { e.preventDefault(); $('condBox').open = true; $('relayHelp').open = true; $('relayUrl').scrollIntoView({ behavior: 'smooth', block: 'center' }); };
@@ -963,19 +964,44 @@ function renderTraffic() {
   // 지도
   if (!map || typeof L === 'undefined') return;
   if (!traf.layer) traf.layer = L.layerGroup().addTo(map);
-  traf.layer.clearLayers(); traf.markers = {};
+  traf.rebuilding = true;                      // 다시 그리는 동안 팝업이 닫혀도 선택을 풀지 않음
+  traf.layer.clearLayers(); traf.markers = {}; traf.lines = {};
+  traf.rebuilding = false;
+  if (traf.sel && !list.some(a => a.hex === traf.sel)) { traf.sel = null; traf.popup = false; }
+  const labelsAll = map.getZoom() >= 11;     // 넓게 볼 때는 이름표를 근접·비상·선택 항공기만 (겹침 방지)
   for (const a of list) {
-    if (a.trail.length > 1) L.polyline(a.trail, { color: a.alert ? '#ff1744' : '#ffd600', weight: 1.5, opacity: .6, interactive: false }).addTo(traf.layer);
-    const m = L.marker([a.lat, a.lon], { icon: acIcon(a, stale), zIndexOffset: a.alert ? 1000 : 500 })
-      .bindPopup(acPopup(a)).bindTooltip(`${esc(a.flight || a.reg || '')} ${altTxt(a)}`, { permanent: true, direction: 'right', offset: [10, 0], className: 'aclabel' });
+    traf.lines[a.hex] = TRAFFIC.trailSegments(a.trail).map(g => L.polyline(g.pts, Object.assign({ color: g.color, interactive: false }, trailStyle(a.hex))).addTo(traf.layer));
+    const m = L.marker([a.lat, a.lon], { icon: acIcon(a, stale), zIndexOffset: a.hex === traf.sel ? 2000 : a.alert ? 1000 : 500 })
+      .bindPopup(acPopup(a), { autoPan: false });
+    if (labelsAll || a.alert || a.emergency || a.hex === traf.sel)
+      m.bindTooltip(`${esc(a.flight || a.reg || '')} ${altTxt(a)}`, { permanent: true, direction: 'right', offset: [10, 0], className: 'aclabel' });
+    m.on('click', () => selectAc(a.hex));
+    m.on('popupopen', () => { traf.popup = true; });
+    m.on('popupclose', () => { if (traf.rebuilding) return; traf.popup = false; selectAc(null); });
     m.addTo(traf.layer); traf.markers[a.hex] = m;
   }
+  if (traf.sel && traf.popup && traf.markers[traf.sel]) traf.markers[traf.sel].openPopup();   // 10초마다 다시 그려도 열린 정보 유지
+}
+// 항적 굵기·진하기: 선택한 항공기는 굵고 진하게, 나머지는 선택이 있으면 흐리게
+function trailStyle(hex) {
+  return traf.sel == null ? { weight: 2.5, opacity: .85 } : hex === traf.sel ? { weight: 4.5, opacity: 1 } : { weight: 2, opacity: .3 };
+}
+function selectAc(hex) {
+  if (traf.sel === hex) return;
+  traf.sel = hex;
+  for (const [h, ls] of Object.entries(traf.lines)) for (const l of ls) l.setStyle(trailStyle(h));
+  if (hex && traf.lines[hex]) traf.lines[hex].forEach(l => l.bringToFront());
+}
+function altLegend() {
+  const b = TRAFFIC.ALT_COLORS.bands, lab = ['1천', '3천', '6천', '1만', '2만', '3만'];
+  const chip = c => `<span style="display:inline-block;width:10px;height:10px;border-radius:2px;background:${c};vertical-align:-1px"></span>`;
+  return b.map((x, i) => `<span class="nw">${chip(x.color)}${i < lab.length ? '&lt;' + lab[i] : '3만+'}</span>`).join(' ') + ` <span class="nw">${chip(TRAFFIC.ALT_COLORS.ground)}지상</span> (ft)`;
 }
 $('trafList').addEventListener('click', e => {
   const row = e.target.closest('.acrow'); if (!row) return;
   const m = traf.markers[row.dataset.h]; if (!m || !map) return;
   $('map').scrollIntoView({ behavior: 'smooth', block: 'start' });
-  map.setView(m.getLatLng(), Math.max(map.getZoom(), 10), { animate: false }); m.openPopup();
+  map.setView(m.getLatLng(), Math.max(map.getZoom(), 10), { animate: false }); selectAc(row.dataset.h); m.openPopup();
 });
 $('trafficBtn').onclick = () => {
   state.trafficOn = !state.trafficOn; store.set('nn_traffic', state.trafficOn);

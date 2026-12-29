@@ -115,15 +115,38 @@ test('추적기: 여러 대가 한꺼번에 경보면 3대 + "외 N"', async () 
   const s = await r.tr.poll(r.q());
   assert.equal(s.newAlerts.length, 5); assert.match(s.alertText, / 외 2$/);
 });
-test('추적기: 항적은 움직일 때만 추가, 120점 제한, 10분 넘게 안 보이면 삭제', async () => {
+test('추적기: 항적은 움직일 때만 추가, 180점(10초마다 30분) 제한, 30분 넘게 안 보이면 삭제, 점마다 고도', async () => {
   const r = trackerRig();
-  for (let i = 0; i < 130; i++) { r.w.ac = [ac('a', 37 + i / 10000, 127, 3000), ac('b', 37.12, 127, 3000)]; await r.tr.poll(r.q()); r.tick(10e3); }
+  for (let i = 0; i < 190; i++) { r.w.ac = [ac('a', 37 + i / 10000, 127, 3000 + i * 10), ac('b', 37.12, 127, 3000)]; await r.tr.poll(r.q()); r.tick(10e3); }
   let s = r.tr.snapshot();
   const by = Object.fromEntries(s.aircraft.map(a => [a.hex, a]));
-  assert.equal(by.a.trail.length, 120); assert.equal(by.b.trail.length, 1);
-  r.w.ac = [ac('b', 37.12, 127, 3000)]; r.tick(11 * 60e3); s = await r.tr.poll(r.q());
+  assert.equal(by.a.trail.length, 180); assert.equal(by.b.trail.length, 1);
+  assert.deepEqual(by.a.trail[179], [37.0189, 127, 4890]);                 // [lat, lon, 고도]
+  r.w.ac = [ac('b', 37.12, 127, 3000)]; r.tick(25 * 60e3); s = await r.tr.poll(r.q());
   r.w.ac = [ac('a', 37.13, 127, 3000)]; r.tick(10e3); s = await r.tr.poll(r.q());
-  assert.equal(s.aircraft[0].trail.length, 1);   // 예전 항적은 지워졌음
+  assert.equal(s.aircraft[0].trail.length, 180);                            // 25분 뒤엔 아직 남아 있음 (새 점 +1, 오래된 점 -1)
+  r.w.ac = [ac('b', 37.12, 127, 3000)]; r.tick(31 * 60e3); s = await r.tr.poll(r.q());
+  r.w.ac = [ac('a', 37.14, 127, 3000)]; r.tick(10e3); s = await r.tr.poll(r.q());
+  assert.equal(s.aircraft[0].trail.length, 1);   // 30분 넘게 안 보였으면 예전 항적은 지워짐
+});
+test('항적 색: 고도 구간별 색, 지상·고도 모름은 회색', () => {
+  const c = T.altColor;
+  assert.equal(c(500), c(999)); assert.notEqual(c(999), c(1000));
+  assert.equal(c(30000), c(45000)); assert.notEqual(c(29999), c(30000));
+  assert.equal(new Set([0, 2000, 5000, 8000, 15000, 25000, 35000].map(x => c(x))).size, 7);
+  assert.equal(c(null), T.ALT_COLORS.unknown); assert.equal(c(0, true), T.ALT_COLORS.ground);
+  assert.ok(T.ALT_COLORS.bands.every(b => /^#[0-9a-f]{6}$/.test(b.color)));
+});
+test('항적 조각: 같은 색 구간은 한 선으로, 색이 바뀌는 곳은 끝점을 나눠 이어짐', () => {
+  const tr = [[37, 127, 500], [37.01, 127, 800], [37.02, 127, 1500], [37.03, 127, 2500], [37.04, 127, 4000], [37.05, 127, 3500]];
+  const seg = T.trailSegments(tr);
+  // 두 점 사이 선은 나중 점의 고도 색 → 주황 [0,1], 노랑 [1,2,3], 초록 [3,4,5]
+  assert.deepEqual(seg.map(x => x.pts.length), [2, 3, 3]);
+  assert.deepEqual(seg.map(x => x.color), [T.altColor(800), T.altColor(1500), T.altColor(4000)]);
+  for (let i = 1; i < seg.length; i++) assert.deepEqual(seg[i].pts[0], seg[i - 1].pts[seg[i - 1].pts.length - 1]);   // 끊김 없음
+  assert.deepEqual(seg[0].pts[0], [37, 127]);
+  assert.deepEqual(T.trailSegments([[37, 127, 500]]), []);                 // 점 하나는 선 없음
+  assert.deepEqual(T.trailSegments([]), []);
 });
 test('추적기: 받기 실패면 마지막 목록 유지 + 오류, 오래되면 stale', async () => {
   const r = trackerRig();
