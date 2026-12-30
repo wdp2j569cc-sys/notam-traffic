@@ -31,13 +31,17 @@
  *   OPENSKY_CLIENT_ID, OPENSKY_CLIENT_SECRET : OpenSky API 클라이언트(Secret으로). 없으면 OpenSky는 익명으로 시도
  */
 const DEFAULT_ORIGIN = 'https://wdp2j569cc-sys.github.io';
-const TIMEOUT_MS = 3000;     // 소스 하나를 기다리는 최대 시간. 3곳 × 3초 = 9초 < 앱이 중계 서버를 기다리는 12초
+// 소스별로 기다리는 최대 시간. Worker 에서 실제로 받는 소스는 adsb.lol 뿐(airplanes.live·adsb.fi 는 늘 403)이라
+// adsb.lol 은 넉넉히(평소 1초 안, 가끔 3초 넘음), 나머지는 짧게. 6 + 2 + 2 = 10초 < 앱이 중계 서버를 기다리는 12초
+const TIMEOUT_MS = 2000;
+const LOL_TIMEOUT_MS = 6000;
+const timeoutFor = name => name === 'adsb.lol' ? LOL_TIMEOUT_MS : TIMEOUT_MS;
 const CACHE_SEC = 8;          // 같은 위치 요청은 8초 동안 저장본 (앱은 10초마다 요청 → 상위 서버 요청 수 줄이기)
 const LAST_GOOD_SEC = 90;     // 모든 소스 실패 때 대신 줄 마지막 성공 결과의 최대 나이 (그 이상이면 실패로 알림). 앱은 60초 넘으면 회색(지연)으로 표시
 const RETRY_MS = 1500;        // adsb.lol 이 429(요청 제한)면 이만큼 기다렸다 한 번 더
 const TOTAL_MS = 10000;       // /traffic 한 번에 쓸 시간 예산 (앱은 12초 뒤 포기). 재시도는 이 안에 끝날 때만
-export const TRAFFIC_BUDGET = { sourceTimeoutMs: TIMEOUT_MS, retryMs: RETRY_MS, totalMs: TOTAL_MS };
-export const retryAllowed = elapsedMs => elapsedMs + RETRY_MS + TIMEOUT_MS <= TOTAL_MS;
+export const TRAFFIC_BUDGET = { timeoutFor, retryMs: RETRY_MS, totalMs: TOTAL_MS };
+export const retryAllowed = elapsedMs => elapsedMs + RETRY_MS + LOL_TIMEOUT_MS <= TOTAL_MS;   // 재시도는 adsb.lol 만
 // Cache API 가 효과 없는 환경(문서상 workers.dev 일부)에서도 쓰도록, 같은 실행 환경(isolate) 안에 마지막 성공 결과도 둠
 const lastGoodMem = new Map();
 let osToken = null, osExp = 0;
@@ -316,7 +320,7 @@ const FEEDC = globalThis.FEED;
   /**
    * 항공기 목록 받기 (첫 성공 소스).
    * q: {lat, lon, r(NM)}
-   * deps: {fetch, now?, timeoutMs?, relayUrl?, memory?: {blocked:Set, pref?}, headers?, init?, headersFor?: async name => 헤더|null}
+   * deps: {fetch, now?, timeoutMs?, timeoutFor?: name => ms, relayUrl?, memory?: {blocked:Set, pref?}, headers?, init?, headersFor?: async name => 헤더|null}
    * 반환 {aircraft, source, errors, relay}. 모두 실패하면 Error(.errors) throw
    */
   async function fetchTraffic(q, deps) {
@@ -338,7 +342,7 @@ const FEEDC = globalThis.FEED;
     for (const [name, url, parse] of order) {
       try {
         const extra = d.headersFor ? await Promise.resolve(d.headersFor(name)).catch(() => null) : null;
-        const aircraft = parse(await getJson(d, url(la, lo, r), d.timeoutMs, extra), d.now() / 1000);
+        const aircraft = parse(await getJson(d, url(la, lo, r), (d.timeoutFor && d.timeoutFor(name)) || d.timeoutMs, extra), d.now() / 1000);   // 소스별 대기 시간(중계 서버용)
         return { aircraft, source: name, errors, relay: false };
       } catch (e) {
         const cors = isCors(e);
@@ -375,7 +379,7 @@ async function getTraffic(q, env) {
   // OpenSky 는 키 없이 Worker 에서 부르면 매번 시간초과(약 8초) → 키가 있을 때만 시도
   const skip = env.OPENSKY_CLIENT_ID ? [] : ['OpenSky'];
   const opts = memory => ({
-    fetch: (u, i) => fetch(u, i), timeoutMs: TIMEOUT_MS, memory,
+    fetch: (u, i) => fetch(u, i), timeoutMs: TIMEOUT_MS, timeoutFor, memory,
     headers: { 'User-Agent': 'notam-traffic-relay/3.3', 'Accept': 'application/json' },
     headersFor: async name => { if (name !== 'OpenSky') return null; const t = await openSkyToken(env).catch(() => null); return t ? { Authorization: `Bearer ${t}` } : null; }
   });

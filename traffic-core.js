@@ -57,7 +57,7 @@
   /**
    * 항공기 목록 받기 (첫 성공 소스).
    * q: {lat, lon, r(NM)}
-   * deps: {fetch, now?, timeoutMs?, relayUrl?, memory?: {blocked:Set, pref?}, headers?, init?, headersFor?: async name => 헤더|null}
+   * deps: {fetch, now?, timeoutMs?, timeoutFor?: name => ms, relayUrl?, memory?: {blocked:Set, pref?}, headers?, init?, headersFor?: async name => 헤더|null}
    * 반환 {aircraft, source, errors, relay}. 모두 실패하면 Error(.errors) throw
    */
   async function fetchTraffic(q, deps) {
@@ -79,7 +79,7 @@
     for (const [name, url, parse] of order) {
       try {
         const extra = d.headersFor ? await Promise.resolve(d.headersFor(name)).catch(() => null) : null;
-        const aircraft = parse(await getJson(d, url(la, lo, r), d.timeoutMs, extra), d.now() / 1000);
+        const aircraft = parse(await getJson(d, url(la, lo, r), (d.timeoutFor && d.timeoutFor(name)) || d.timeoutMs, extra), d.now() / 1000);   // 소스별 대기 시간(중계 서버용)
         return { aircraft, source: name, errors, relay: false };
       } catch (e) {
         const cors = isCors(e);

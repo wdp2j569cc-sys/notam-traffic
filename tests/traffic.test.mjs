@@ -260,6 +260,18 @@ test('중계 서버: OpenSky 키가 없으면 OpenSky 건너뜀(매번 시간초
     assert.ok(urls.some(u => /opensky-network\.org\/api/.test(u)));
   } finally { globalThis.fetch = real; }
 });
+test('받기 핵심: timeoutFor 로 소스마다 기다리는 시간을 다르게', async () => {
+  const delayFor = { 'adsb.lol': 150 };
+  const fetch = (url, init) => new Promise((res, rej) => {
+    const name = /adsb\.lol/.test(url) ? 'adsb.lol' : 'x';
+    const t = setTimeout(() => res(ok({ ac: [ac('t1', 37, 127, 3000)] })), delayFor[name] ?? 1000);
+    init.signal.addEventListener('abort', () => { clearTimeout(t); rej(Object.assign(new Error('aborted'), { name: 'AbortError' })); });
+  });
+  const q = { lat: 37, lon: 127, r: 10 };
+  const out = await C.fetchTraffic(q, { fetch, timeoutMs: 100, timeoutFor: n => n === 'adsb.lol' ? 300 : 50 });
+  assert.equal(out.source, 'adsb.lol');                               // 150ms 걸려도 300ms 까지 기다림
+  await assert.rejects(C.fetchTraffic(q, { fetch, timeoutMs: 100 }));  // timeoutFor 없으면 모두 100ms → adsb.lol 도 시간초과
+});
 test('추적기: 중계 서버 저장본은 실제 자료 시각으로 (N초 전 표시, 60초 넘으면 stale)', async () => {
   let clock = Date.UTC(2026, 11, 29, 11), saved = 0;
   const fetch = async () => ok({ aircraft: [{ hex: 'a1', lat: 37.0, lon: 127.0, alt: 3000, gs: 200, track: 90 }], source: saved ? `adsb.lol, ${saved}초 전 저장본` : 'adsb.lol', errors: [], time: clock - saved * 1000, savedAgeSec: saved || undefined });
@@ -274,10 +286,13 @@ test('추적기: 중계 서버 저장본은 실제 자료 시각으로 (N초 전
 });
 test('중계 서버: 시간 예산 — 앱이 기다리는 12초 안에 끝나도록 재시도는 남은 시간이 있을 때만', async () => {
   const M = await import('../worker/traffic-worker.js');
-  assert.equal(M.retryAllowed(500), true);                 // 빨리 실패(429·403)했으면 재시도
-  assert.equal(M.retryAllowed(6000), false);               // 이미 오래 걸렸으면 바로 저장본/실패
-  assert.ok(M.TRAFFIC_BUDGET.sourceTimeoutMs * 3 < 10000);  // 소스 3곳이 모두 시간초과여도 앱 제한(12초) 안
-  assert.ok(M.TRAFFIC_BUDGET.sourceTimeoutMs * 3 + M.TRAFFIC_BUDGET.retryMs + M.TRAFFIC_BUDGET.sourceTimeoutMs > 10000);   // 그래서 재시도는 예산 검사 필요
+  const B = M.TRAFFIC_BUDGET;
+  assert.equal(B.timeoutFor('adsb.lol'), 6000);             // 실제로 받는 유일한 소스는 넉넉히(일시적으로 3초 넘게 걸린 적 있음)
+  assert.equal(B.timeoutFor('airplanes.live'), 2000); assert.equal(B.timeoutFor('adsb.fi'), 2000);   // Worker 에서는 늘 403
+  assert.ok(B.timeoutFor('adsb.lol') + 2 * B.timeoutFor('adsb.fi') <= B.totalMs);   // 셋 다 시간초과여도 10초 안
+  assert.ok(B.totalMs < 12000);                             // 앱이 중계 서버를 기다리는 12초 안
+  assert.equal(M.retryAllowed(500), true);                  // 빨리 실패(429·403)했으면 재시도 (0.5+1.5+6 = 8초)
+  assert.equal(M.retryAllowed(3000), false);                // 재시도까지 하면 10초를 넘음 → 바로 저장본/실패
 });
 test('중계 서버: Cache API 가 동작하지 않아도(workers.dev) 같은 실행 환경 안의 마지막 성공 결과를 저장본으로', async () => {
   const real = globalThis.fetch, realCaches = globalThis.caches;
