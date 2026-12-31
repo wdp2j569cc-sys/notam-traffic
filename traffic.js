@@ -8,13 +8,13 @@
   const near = () => root.NEAR || (typeof require !== 'undefined' ? require('./nearby-core.js') : null);
   const EMERG = { '7500': '불법간섭(7500)', '7600': '무선고장(7600)', '7700': '비상(7700)' };
 
-  /** 기준 형상을 덮는 조회 원(중심·반경 NM). 반경은 기준 여유폭 + 형상 크기, 최소 10NM·최대 250NM */
-  function queryCircle(ref, extraNm) {
+  /** 기준 형상을 덮는 조회 원(중심·반경 NM). 반경은 형상 크기 + max(기준 여유폭, 근접 경보 수평) + 여유, 최소 10NM·최대 250NM(소스 한도) */
+  function queryCircle(ref, extraNm, alertNm) {
     const n = ref.pts.length;
     const c = ref.pts.reduce((a, p) => [a[0] + p.lat / n, a[1] + p.lon / n], [0, 0]);
     let span = 0;
     for (const p of ref.pts) span = Math.max(span, distNm(c[0], c[1], p.lat, p.lon));
-    return { lat: c[0], lon: c[1], r: Math.min(250, Math.max(10, span + (ref.buffer || 0) + (extraNm || 0))) };
+    return { lat: c[0], lon: c[1], r: Math.min(250, Math.max(10, span + Math.max(ref.buffer || 0, +alertNm || 0) + (extraNm || 0))) };
   }
   function distNm(a, b, c, d) {
     const R = 3440.065, t = x => x * Math.PI / 180;
@@ -109,7 +109,7 @@
       if ((q.relayUrl || '') !== relay) { relay = q.relayUrl || ''; mem.blocked.clear(); }   // 주소가 바뀌면 차단 기억 초기화
       if (d.prefStore && mem.pref == null) mem.pref = d.prefStore.get() || null;
       try {
-        const qc = queryCircle(q.ref, d.marginNm);
+        const qc = queryCircle(q.ref, d.marginNm, q.alertNm);   // 근접 경보 수평까지는 항상 받음
         const res = await CORE.fetchTraffic(qc, { fetch: fetchImpl, now: d.now, relayUrl: q.relayUrl, memory: mem, init: d.init });
         if (!res.relay) { mem.pref = res.source; if (d.prefStore) d.prefStore.set(res.source); }
         const dataT = d.now() - (res.savedAgeSec || 0) * 1000;   // 중계 서버 저장본이면 실제 자료 시각

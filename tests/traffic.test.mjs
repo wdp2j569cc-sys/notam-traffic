@@ -272,6 +272,21 @@ test('받기 핵심: timeoutFor 로 소스마다 기다리는 시간을 다르�
   assert.equal(out.source, 'adsb.lol');                               // 150ms 걸려도 300ms 까지 기다림
   await assert.rejects(C.fetchTraffic(q, { fetch, timeoutMs: 100 }));  // timeoutFor 없으면 모두 100ms → adsb.lol 도 시간초과
 });
+test('조회 반경: 근접 경보 수평이 기준 여유폭보다 크면 그만큼 넓게 받음 (최대 250NM)', async () => {
+  const ref = { kind: 'point', pts: [{ lat: 37, lon: 127 }], buffer: 25 };
+  assert.equal(T.queryCircle(ref, 5).r, 30);                 // 예전과 같음
+  assert.equal(T.queryCircle(ref, 5, 10).r, 30);             // 경보 폭이 작으면 그대로
+  assert.equal(T.queryCircle(ref, 5, 100).r, 105);           // 100NM 경보 → 105NM 까지 받음
+  assert.equal(T.queryCircle(ref, 5, 400).r, 250);           // 소스 한도
+  // 추적기가 실제로 넓은 반경으로 요청하고, 먼 항공기도 목록에 남김
+  const urls = [];
+  const fetch = async u => { urls.push(String(u)); return ok({ ac: [ac('n1', 37.1, 127, 3000), ac('f1', 38.5, 127, 30000)] }); };   // f1 은 약 90NM
+  const tr = T.createTracker({ fetch, now: () => Date.UTC(2026, 11, 31, 14) });
+  const s = await tr.poll({ ref, alertNm: 100, alertFt: 40000 });
+  assert.match(urls[0], /\/105\b|dist\/105|r=105/);
+  assert.deepEqual(s.aircraft.map(a => a.hex).sort(), ['f1', 'n1']);
+  assert.equal(s.aircraft.find(a => a.hex === 'f1').alert, true);
+});
 test('추적기: 중계 서버 저장본은 실제 자료 시각으로 (N초 전 표시, 60초 넘으면 stale)', async () => {
   let clock = Date.UTC(2026, 11, 29, 11), saved = 0;
   const fetch = async () => ok({ aircraft: [{ hex: 'a1', lat: 37.0, lon: 127.0, alt: 3000, gs: 200, track: 90 }], source: saved ? `adsb.lol, ${saved}초 전 저장본` : 'adsb.lol', errors: [], time: clock - saved * 1000, savedAgeSec: saved || undefined });
