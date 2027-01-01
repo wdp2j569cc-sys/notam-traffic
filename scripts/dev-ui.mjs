@@ -89,5 +89,5 @@ export function handler(req, res) {
 
 if (import.meta.url === `file://${process.argv[1]}`) {
   const port = +process.argv[2] || 8770;
-  createServer(handler).listen(port, '0.0.0.0', () => console.log(`http://localhost:${port}/?data=dev-data/worst.json  (상태: ${Object.keys(STATES).join(', ')})`));
+  createServer(handler).listen(port, '127.0.0.1', () => console.log(`http://localhost:${port}/?data=dev-data/worst.json  (상태: ${Object.keys(STATES).join(', ')})`));
 }

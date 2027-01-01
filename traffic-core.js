@@ -6,6 +6,8 @@
 (function (root) {
   'use strict';
   const num = v => (v != null && v !== '' && isFinite(+v) ? +v : null);
+  /** 글자·숫자만 문자열로 (객체·배열이 "[object Object]" 로 보이지 않게) */
+  const str = v => (typeof v === 'string' ? v : typeof v === 'number' && isFinite(v) ? String(v) : '');
 
   /** readsb 형식(adsb.lol·airplanes.live·adsb.fi·중계 서버) → 공통 형식. 배열이 아니면 형식 오류 */
   function readsb(ac, src) {
@@ -13,12 +15,12 @@
     return ac.filter(a => a && num(a.lat) != null && num(a.lon) != null).map(a => {
       const ground = a.alt_baro === 'ground' || a.ground === true;
       return {
-        hex: String(a.hex || '').toLowerCase(), flight: String(a.flight || '').trim(), reg: String(a.r || a.reg || ''), type: String(a.t || a.type || ''),
+        hex: str(a.hex).toLowerCase(), flight: str(a.flight).trim(), reg: str(a.r || a.reg), type: str(a.t || a.type),
         lat: +a.lat, lon: +a.lon, ground,
-        alt: ground ? 0 : (typeof a.alt_baro === 'number' ? a.alt_baro : typeof a.alt === 'number' ? a.alt : typeof a.alt_geom === 'number' ? a.alt_geom : null),
+        alt: ground ? 0 : (num(a.alt_baro) ?? num(a.alt) ?? num(a.alt_geom)),   // "35000" 같은 숫자 문자열도 고도로
         gs: num(a.gs), track: num(a.track) ?? num(a.true_heading),
         vr: num(a.baro_rate) ?? num(a.geom_rate) ?? num(a.vr),
-        squawk: String(a.squawk || ''), seen: num(a.seen_pos) ?? num(a.seen), src: a.src || src
+        squawk: str(a.squawk), seen: num(a.seen_pos) ?? num(a.seen), src: str(a.src) || src
       };
     });
   }
@@ -87,7 +89,8 @@
         errors.push(`${name}: ${cors ? '브라우저 차단' : why(e)}`);
       }
     }
-    const err = new Error(order.length ? '모든 소스 실패' : '공개 소스가 모두 브라우저에서 차단됨');
+    // 중계 서버가 있는데 실패했으면 그것이 주된 원인 (공개 소스는 iPhone Safari 에서 대개 막혀 있음)
+    const err = new Error(d.relayUrl ? '중계 서버 실패' + (order.length ? ', 공개 소스도 실패' : ', 공개 소스는 브라우저 차단') : order.length ? '모든 소스 실패' : '공개 소스가 모두 브라우저에서 차단됨');
     err.errors = errors;
     throw err;
   }

@@ -1,6 +1,6 @@
 /* app.js — 내 주변 NOTAM 본체 (lock.js가 잠금 해제 후 불러옴) */
 'use strict';
-const APP_VER = 'v47';
+const APP_VER = 'v48';
 const VAPID_PUBLIC = SecureCore.push.VAPID_PUBLIC;
 const AIM_URL = 'https://aim.koca.go.kr';
 const AIP_TYPES = {
@@ -327,7 +327,7 @@ function initMap() {
   layers = { ref: L.layerGroup().addTo(map), notam: L.layerGroup().addTo(map) };
   pickLayer = L.layerGroup().addTo(map);
   initAipLayers();
-  map.on('zoomend', () => { $('map').classList.toggle('zlow', map.getZoom() < 9); if (state.trafficOn) setTimeout(renderTraffic, 0); });   // 이름표는 줌 11 이상에서 모두 표시
+  map.on('zoomend', () => { $('map').classList.toggle('zlow', map.getZoom() < 9); if (state.trafficOn) setTimeout(renderTraffic, 0); });   // 줌 11 이상이면 화면 안 항공기에 이름표 (바뀔 때만 다시 그림)
   $('map').classList.toggle('zlow', map.getZoom() < 9);
   map.on('click', e => {
     if (!state.picking) return;
@@ -590,8 +590,8 @@ async function checkPushStatus() {
     const me = (state.data.push.targets || []).find(t => t.id === id);
     let msg;
     if (!me) msg = '<p class="warn">⚠︎ 이 기기 알림은 켜져 있지만 GitHub의 PUSH_TARGETS에 등록되지 않았습니다. 아래 등록 정보를 다시 넣어 주세요.</p>';
-    else if (me.expired) msg = `<p class="bad">⚠︎ 이 기기 알림 구독이 만료되었습니다(${esc(me.lastError || '')}). "알림 켜기"를 다시 누르고 PUSH_TARGETS를 새 등록 정보로 바꿔 주세요.</p>`;
-    else msg = `<p>✅ 이 기기 알림 정상 · 마지막 알림 ${me.lastSent ? kstStr(new Date(me.lastSent).getTime()) + ' KST' : '아직 없음'} · 확인 ${ago(state.data.push.checked)}</p>`;
+    else if (me.expired) msg = `<p class="bad">⚠︎ 이 기기 알림 구독이 만료되었습니다. "알림 켜기"를 다시 누르고 PUSH_TARGETS를 새 등록 정보로 바꿔 주세요.</p>`;
+    else msg = `<p>✅ 이 기기 알림 정상 · 확인 ${ago(state.data.push.checked)}</p>`;   // 마지막 전송 시각은 위치 보호를 위해 공개 파일에 두지 않음
     box.innerHTML = msg;
     state.pushExpired = !!(me && me.expired);
   } catch (e) { /* 표시만 생략 */ }
@@ -899,23 +899,28 @@ function focusAip(key) {
 state.trafficOn = store.get('nn_traffic', false);
 state.tAlertNm = store.get('nn_tAlertNm', 5);
 state.tAlertFt = store.get('nn_tAlertFt', 10000);
+state.tShowNm = store.get('nn_tShowNm', '');   // 항공기 표시 반경 (빈칸 = 근접 경보 수평과 같음)
 state.relayUrl = store.get('nn_relayUrl', '');
 // 받기·근접 판정·항적·경보 전이는 traffic.js 추적기가 맡음. 여기서는 화면만
 const tracker = TRAFFIC.createTracker({ prefStore: { get: () => store.get('nn_trafSrc', null), set: v => store.set('nn_trafSrc', v) } });
-const traf = { timer: null, busy: false, layer: null, markers: {}, lines: {}, sel: null, popup: false, rebuilding: false, quick: null, quickN: 0 };   // sel: 누른 항공기(항적 강조·이름표 유지)
+const traf = { timer: null, busy: false, layer: null, canvas: null, markers: {}, lines: {}, sel: null, popup: false, rebuilding: false, quick: null, quickN: 0, drawn: '', fitSig: '', buzzAt: 0 };   // sel: 누른 항공기(항적 강조·이름표 유지)
 const TRAF_EVERY = 10000;
 const trafficNowOk = () => { const [f, t] = windowRange(), n = Date.now(); return f <= n + 60e3 && t >= n - 60e3; };
-const altTxt = TRAFFIC.altText;
-function acIcon(a, stale) {
+const altTxt = TRAFFIC.altText, acName = TRAFFIC.labelOf;
+const LABEL_MAX = 30;   // 이름표 수 상한 (많으면 그리기가 크게 느려지고 겹쳐 읽을 수 없음)
+/** 받는 반경(지도 맞춤용): traffic.js 추적기와 같은 계산 */
+const trafQueryCircle = () => TRAFFIC.queryCircle(refShape(), 5, Math.max(+state.tAlertNm || 5, +state.tShowNm || 0));
+function acIcon(a, stale, label) {
   const col = stale ? '#9e9e9e' : a.emergency ? '#e040fb' : a.alert ? '#ff1744' : a.ground ? '#9e9e9e' : '#ffd600';
   const rot = a.track != null ? a.track : 0;
   const svg = `<svg width="26" height="26" viewBox="0 0 24 24" style="transform:rotate(${rot}deg)"><path fill="${col}" stroke="#000" stroke-width=".8" d="M12 2c.6 0 1 .5 1 1.2V9l7.5 4.3v2l-7.5-2.3v4.6l2 1.5v1.6L12 20l-3 .7v-1.6l2-1.5V13l-7.5 2.3v-2L11 9V3.2C11 2.5 11.4 2 12 2z"/></svg>`;
-  return L.divIcon({ className: 'acicon', html: svg, iconSize: [26, 26], iconAnchor: [13, 13] });
+  // 이름표는 아이콘 안에 함께 (Leaflet 고정 툴팁은 하나마다 화면 배치를 다시 계산해 수백 대면 몇 초씩 걸림)
+  return L.divIcon({ className: 'acicon', html: svg + (label ? `<span class="aclabel">${label}</span>` : ''), iconSize: [26, 26], iconAnchor: [13, 13] });
 }
 function acPopup(a) {
   const vr = a.vr == null ? '' : a.vr > 300 ? ` ↑${Math.round(a.vr)}fpm` : a.vr < -300 ? ` ↓${Math.round(-a.vr)}fpm` : ' 수평';
-  return `<b>${esc(a.flight || a.reg || a.hex)}</b> ${esc(a.type || '')}${a.reg && a.flight ? ' · ' + esc(a.reg) : ''}` +
-    `<br>고도 <b>${altTxt(a)}</b>${vr}${a.gs != null ? ' · ' + Math.round(a.gs) + 'kt' : ''}${a.track != null ? ' · ' + Math.round(a.track) + '°' : ''}` +
+  return `<b>${esc(acName(a))}</b> ${esc(a.type || '')}${a.reg && a.flight ? ' · ' + esc(a.reg) : ''}` +
+    `<br>${a.ground || a.alt == null ? '' : '고도 '}<b>${altTxt(a)}</b>${vr}${a.gs != null ? ' · ' + Math.round(a.gs) + 'kt' : ''}${a.track != null ? ' · ' + Math.round(a.track) + '°' : ''}` +
     `<br>기준까지 ${a.inside ? '<b>기준 안</b>' : a.distNm.toFixed(1) + ' NM'}${a.squawk ? ' · SQ ' + esc(a.squawk) : ''}` +
     (a.emergency ? `<br><b style="color:#c62828">⚠︎ ${esc(a.emergency)}</b>` : '') +
     `<br><span style="color:#777">${esc(a.src || '')} · ADS-B 수신분만 표시</span>`;
@@ -925,15 +930,20 @@ async function pollTraffic() {
   traf.busy = true;
   try {
     const af = altFilter();
-    const snap = await tracker.poll({ ref: refShape(), relayUrl: state.relayUrl, alertNm: +state.tAlertNm || 5, alertFt: +state.tAlertFt || 10000,
+    const snap = await tracker.poll({ ref: refShape(), relayUrl: state.relayUrl, alertNm: +state.tAlertNm || 5, showNm: +state.tShowNm || 0, alertFt: +state.tAlertFt || 10000,
       altLo: af.lo, altHi: af.hi, active: trafficNowOk() });
-    if (snap.alertText) { toast(snap.alertText); if (navigator.vibrate) navigator.vibrate([200, 100, 200]); }
+    if (snap.alertText) {
+      toast(snap.alertText);
+      // 진동: 비상은 늘, 근접만이면 30초에 한 번 (넓은 경보 범위에서 매 갱신마다 울리지 않게)
+      const em = snap.newAlerts.some(a => a.emergency), n = Date.now();
+      if (navigator.vibrate && (em || n - traf.buzzAt > 30e3)) { traf.buzzAt = n; navigator.vibrate([200, 100, 200]); }
+    }
     // 받기 실패(앱을 다시 연 직후 등)면 10초를 기다리지 않고 3초 뒤 다시, 연속 2번까지
     clearTimeout(traf.quick);
     if (snap.error && traf.quickN < 2) { traf.quickN++; traf.quick = setTimeout(pollTraffic, 3000); }
     else if (!snap.error) traf.quickN = 0;
   } finally { traf.busy = false; }
-  renderTraffic();
+  renderTraffic(true);
 }
 function startTraffic() {
   stopTraffic();
@@ -942,10 +952,11 @@ function startTraffic() {
   traf.timer = setInterval(pollTraffic, TRAF_EVERY);
 }
 function stopTraffic() { if (traf.timer) clearInterval(traf.timer); traf.timer = null; clearTimeout(traf.quick); traf.quickN = 0; }
-function renderTraffic() {
+/** force: 새 자료·줌 변경 등으로 지도를 다시 그려야 할 때. 설정 변경(render)에서는 목록만 갱신하고 지도는 바뀐 게 있을 때만 */
+function renderTraffic(force) {
   const box = $('trafBox');
   $('trafficBtn').classList.toggle('main', state.trafficOn);
-  if (!state.trafficOn) { box.hidden = true; if (traf.layer) traf.layer.clearLayers(); return; }
+  if (!state.trafficOn) { box.hidden = true; if (traf.layer) traf.layer.clearLayers(); traf.markers = {}; traf.lines = {}; traf.drawn = ''; traf.fitSig = ''; return; }
   box.hidden = false;
   const snap = tracker.snapshot(), age = snap.ageSec, stale = snap.stale;
   let st;
@@ -959,26 +970,45 @@ function renderTraffic() {
   const go = document.getElementById('relayGo');
   if (go) go.onclick = e => { e.preventDefault(); $('condBox').open = true; $('relayHelp').open = true; $('relayUrl').scrollIntoView({ behavior: 'smooth', block: 'center' }); };
   const list = trafficNowOk() ? snap.aircraft : [];
-  const nAlert = list.filter(a => a.alert).length, nEm = list.filter(a => a.emergency).length;
-  $('trafSum').innerHTML = `<span>📡 주변 항공기 ${list.length}대` + (nAlert ? ` · <span style="color:var(--red)">근접 ${nAlert}</span>` : '') + (nEm ? ` · <span style="color:#e040fb">비상 ${nEm}</span>` : '') + '</span>';   // summary는 flex라 감싸야 띄어쓰기가 남음
-  $('trafList').innerHTML = list.slice(0, 40).map(a => `<div class="acrow${a.alert || a.emergency ? ' alert' : ''}" data-h="${esc(a.hex)}">
-      <div><span class="t">${esc(a.flight || a.reg || a.hex.toUpperCase())}</span> <span class="small">${esc(a.type || '')}${a.reg && a.flight ? ' ' + esc(a.reg) : ''}</span>${a.emergency ? ` <b style="color:#e040fb">${esc(a.emergency)}</b>` : ''}
-      <br><span class="small">${altTxt(a)}${a.gs != null ? ' · ' + Math.round(a.gs) + 'kt' : ''}${a.vr != null && Math.abs(a.vr) > 300 ? (a.vr > 0 ? ' ↑' : ' ↓') : ''}${a.alert ? ' · <b style="color:var(--red)">근접</b>' : a.altIn === false && !a.ground ? ' · 고도 밖' : ''}</span></div>
+  // 갱신이 끊긴 자료는 근접 표시를 하지 않음 (지금 위치가 아닐 수 있음). 5분이 넘으면 추적기가 목록을 비움
+  const isAlert = a => a.alert && !stale;
+  const nAlert = list.filter(isAlert).length, nEm = list.filter(a => a.emergency).length;
+  $('trafSum').innerHTML = `<span>📡 주변 항공기 ${list.length}대` + (stale && list.length ? ' · <span class="warn">갱신 지연</span>' : '') + (nAlert ? ` · <span style="color:var(--red)">근접 ${nAlert}</span>` : '') + (nEm ? ` · <span style="color:#e040fb">비상 ${nEm}</span>` : '') + '</span>';   // summary는 flex라 감싸야 띄어쓰기가 남음
+  $('trafList').innerHTML = list.slice(0, 40).map(a => `<div class="acrow${isAlert(a) || a.emergency ? ' alert' : ''}${stale ? ' stale' : ''}" data-h="${esc(a.hex)}">
+      <div><span class="t">${esc(acName(a))}</span> <span class="small">${esc(a.type || '')}${a.reg && a.flight ? ' ' + esc(a.reg) : ''}</span>${a.emergency ? ` <b style="color:#e040fb">${esc(a.emergency)}</b>` : ''}
+      <br><span class="small">${altTxt(a)}${a.gs != null ? ' · ' + Math.round(a.gs) + 'kt' : ''}${a.vr != null && Math.abs(a.vr) > 300 ? (a.vr > 0 ? ' ↑' : ' ↓') : ''}${isAlert(a) ? ' · <b style="color:var(--red)">근접</b>' : a.altIn === false && !a.ground ? ' · 고도 밖' : ''}</span></div>
       <div class="r">${a.inside ? '기준 안' : a.distNm.toFixed(1) + ' NM'}</div></div>`).join('') + (list.length > 40 ? `<div class="small">외 ${list.length - 40}대</div>` : '');
   // 지도
   if (!map || typeof L === 'undefined') return;
   if (!traf.layer) traf.layer = L.layerGroup().addTo(map);
+  // 켰을 때·반경을 바꿨을 때 한 번, 받는 범위 전체가 보이게 맞춤 (그 뒤 사용자가 움직인 화면은 유지)
+  const qc = trafQueryCircle(), fit = `${qc.lat.toFixed(3)},${qc.lon.toFixed(3)},${qc.r}`;
+  if (traf.fitSig !== fit && list.length) {
+    traf.fitSig = fit;
+    if (qc.r > (+state.radius || 0) + 5) map.fitBounds(L.latLng(qc.lat, qc.lon).toBounds(qc.r * 1852 * 2), { padding: [10, 10] });
+  }
+  const zoom = map.getZoom(), labelsAll = zoom >= 11;
+  // 같은 자료·같은 이름표 기준이면 다시 그리지 않음 (설정 변경·60초 갱신 때 수백 개 표지를 다시 만들지 않게)
+  const sig = `${snap.t}|${stale}|${labelsAll ? 'z' + zoom + map.getBounds().toBBoxString() : 'w'}|${list.length}`;
+  if (!force && sig === traf.drawn) return;
+  traf.drawn = sig;
   traf.rebuilding = true;                      // 다시 그리는 동안 팝업이 닫혀도 선택을 풀지 않음
   traf.layer.clearLayers(); traf.markers = {}; traf.lines = {};
   traf.rebuilding = false;
   if (traf.sel && !list.some(a => a.hex === traf.sel)) { traf.sel = null; traf.popup = false; }
-  const labelsAll = map.getZoom() >= 11;     // 넓게 볼 때는 이름표를 근접·비상·선택 항공기만 (겹침 방지)
+  // 이름표: 선택·비상·가까운 근접 항공기(목록 순서 = 비상 → 근접 → 가까운 순) 최대 30개. 줌 11 이상이면 화면 안 항공기도 (최대 30개)
+  const labeled = new Set(), bounds = map.getBounds();
+  if (traf.sel) labeled.add(traf.sel);
   for (const a of list) {
-    traf.lines[a.hex] = TRAFFIC.trailSegments(a.trail).map(g => L.polyline(g.pts, Object.assign({ color: g.color, interactive: false }, trailStyle(a.hex))).addTo(traf.layer));
-    const m = L.marker([a.lat, a.lon], { icon: acIcon(a, stale), zIndexOffset: a.hex === traf.sel ? 2000 : a.alert ? 1000 : 500 })
-      .bindPopup(acPopup(a), { autoPan: false });
-    if (labelsAll || a.alert || a.emergency || a.hex === traf.sel)
-      m.bindTooltip(`${esc(a.flight || a.reg || '')} ${altTxt(a)}`, { permanent: true, direction: 'right', offset: [10, 0], className: 'aclabel' });
+    if (labeled.size >= LABEL_MAX + 1) break;
+    if (a.emergency || isAlert(a) || (labelsAll && bounds.contains([a.lat, a.lon]))) labeled.add(a.hex);
+  }
+  const renderer = traf.canvas || (traf.canvas = L.canvas({ padding: 0.3 }));   // 항적은 한 장의 canvas 에 (선 수백 개를 DOM 으로 만들지 않게)
+  for (const a of list) {
+    traf.lines[a.hex] = TRAFFIC.trailSegments(a.trail).map(g => L.polyline(g.pts, Object.assign({ color: g.color, interactive: false, renderer }, trailStyle(a.hex))).addTo(traf.layer));
+    const label = labeled.has(a.hex) ? `${esc(acName(a))} ${altTxt(a)}` : '';
+    const m = L.marker([a.lat, a.lon], { icon: acIcon(a, stale, label), zIndexOffset: a.hex === traf.sel ? 2000 : a.emergency ? 1500 : isAlert(a) ? 1000 : 500 })
+      .bindPopup(() => acPopup(a), { autoPan: false });   // 정보창 내용은 열 때 만듦
     // 선택은 정보창 열림·닫힘만 따름: 다른 항공기로 바꿀 때(앞 창 닫힘 → 새 창 열림), 다시 눌러 닫을 때 모두 맞게
     m.on('popupopen', () => { traf.popup = true; selectAc(a.hex); });
     m.on('popupclose', () => { if (traf.rebuilding || traf.sel !== a.hex) return; traf.popup = false; selectAc(null); });
@@ -1011,12 +1041,13 @@ $('trafficBtn').onclick = () => {
   state.trafficOn = !state.trafficOn; store.set('nn_traffic', state.trafficOn);
   if (state.trafficOn) toast('실시간 항공기 표시 — 10초마다 갱신'); startTraffic();
 };
-['tAlertNm', 'tAlertFt', 'relayUrl'].forEach(id => $(id).onchange = () => {
+['tAlertNm', 'tShowNm', 'tAlertFt', 'relayUrl'].forEach(id => $(id).onchange = () => {
   state.tAlertNm = +$('tAlertNm').value || 5; state.tAlertFt = +$('tAlertFt').value || 10000;
+  const sh = +$('tShowNm').value; state.tShowNm = sh > 0 ? Math.min(250, sh) : ''; $('tShowNm').value = state.tShowNm;
   const u = $('relayUrl').value.trim();
   if (u && !/^https:\/\/[\w.-]+(\/[\w./-]*)?$/.test(u)) { toast('중계 서버 주소는 https://로 시작해야 합니다'); $('relayUrl').value = state.relayUrl; return; }
   state.relayUrl = u;
-  store.set('nn_tAlertNm', state.tAlertNm); store.set('nn_tAlertFt', state.tAlertFt); store.set('nn_relayUrl', state.relayUrl);
+  store.set('nn_tAlertNm', state.tAlertNm); store.set('nn_tShowNm', state.tShowNm); store.set('nn_tAlertFt', state.tAlertFt); store.set('nn_relayUrl', state.relayUrl);
   if (state.trafficOn) pollTraffic();   // 중계 주소가 바뀌면 추적기가 차단 기억을 스스로 초기화
   loadData(true);
 });
@@ -1076,7 +1107,7 @@ function syncControls() {
   }
   $('altLo').value = state.altLo; $('altHi').value = state.altHi; $('terrain').value = state.terrain;
   $('uncheckedBtn').classList.toggle('on2', state.onlyUnchecked);
-  $('tAlertNm').value = state.tAlertNm; $('tAlertFt').value = state.tAlertFt; $('relayUrl').value = state.relayUrl;
+  $('tAlertNm').value = state.tAlertNm; $('tShowNm').value = state.tShowNm; $('tAlertFt').value = state.tAlertFt; $('relayUrl').value = state.relayUrl;
   document.body.classList.toggle('op', state.op); document.body.classList.toggle('night', state.night);
   $('opBtn').classList.toggle('main', state.op); $('nightBtn').classList.toggle('main', state.night);
   $('paste').value = state.pasted;

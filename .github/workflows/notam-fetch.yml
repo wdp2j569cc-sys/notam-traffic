@@ -28,11 +28,13 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false   # 저장소 쓰기 토큰을 .git 에 남기지 않음 (저장은 GH_PUSH_URL 로만)
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: 알림 모듈 설치 (비밀값 없이, 설치 스크립트 실행 안 함)
-        run: npm i --no-save --no-audit --no-fund --ignore-scripts web-push@3.6.7 >/dev/null
+      - name: 알림 모듈 설치 (비밀값 없이, 설치 스크립트 실행 안 함, scripts/package-lock.json 의 버전·무결성 값 그대로)
+        run: npm ci --prefix scripts --no-audit --no-fund --ignore-scripts >/dev/null
       - name: 수집 (1회)
         env:
           GH_PUSH_URL: https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git

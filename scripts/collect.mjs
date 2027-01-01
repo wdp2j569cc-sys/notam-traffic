@@ -15,7 +15,10 @@ export function pushConfig(env) {
   try {
     const t = JSON.parse(env.PUSH_TARGETS);
     return { targets: Array.isArray(t) ? t : [t], vapidPrivateKey: env.VAPID_PRIVATE_KEY };
-  } catch (e) { console.error('PUSH_TARGETS JSON 형식 오류 — 알림은 건너뜀:', e.message); return null; }
+  } catch (e) {
+    // 오류 문구(e.message)에는 입력 일부가 인용되므로 찍지 않음 (공개 실행 기록에 비밀값 조각이 남지 않게)
+    console.error(`::warning::PUSH_TARGETS JSON 형식 오류(${e.name}) — 알림은 건너뜀. GitHub Secret 값을 확인하세요`); return null;
+  }
 }
 
 function webPushSender(privateKey) {

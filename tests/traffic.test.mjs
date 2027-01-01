@@ -67,7 +67,8 @@ test('근접 판정: 수평 거리·고도 범위·비상 스쿼크', () => {
   assert.equal(by.near.alert, true); assert.ok(by.near.distNm > 3 && by.near.distNm < 5);
   assert.equal(by.high.alert, false); assert.equal(by.far.alert, false); assert.equal(by.gnd.alert, false);
   assert.equal(by.em.emergency, '비상(7700)');
-  assert.equal(r[0].alert, true);
+  assert.equal(r[0].hex, 'em');          // 비상이 먼저 (멀어도 목록·알림 앞에)
+  assert.equal(r[1].alert, true);
 });
 test('조회 원: 기준 형상 + 여유폭, 최소 10NM', () => {
   const c = T.queryCircle({ kind: 'point', pts: [{ lat: 37, lon: 127 }], buffer: 2 }, 5);
@@ -374,4 +375,53 @@ test('중계 서버: 예약 실행이 GitHub 수집을 1회 요청, 토큰 없�
     for (let k = 0; k < 5; k++) await M.default.fetch(new Request('https://relay.test/status'), env, {});
     assert.equal(q, 0);
   } finally { globalThis.fetch = real; }
+});
+
+test('항공기 자료 정리: 숫자 문자열 고도, 객체 hex, 같은 hex 중복, hex 없음', () => {
+  const list = C.normalize.readsb([ac('s1', 37, 127, '35000'), ac({ a: 1 }, 37, 127, 1000, { flight: ['x'] }), ac('d1', 37, 127, 4000, { seen: 5 }), ac('d1', 37.5, 127, 8000, { seen: 1 }),
+    ac('', 37, 127, 2000, { flight: '', r: '' }), ac('', 37.1, 127, 2000, { flight: '', r: '' })], 's');
+  assert.equal(list[0].alt, 35000);
+  assert.equal(list[1].hex, ''); assert.equal(list[1].flight, '');
+  const u = T.dedupe(list);
+  const d1 = u.filter(a => a.hex === 'd1'); assert.equal(d1.length, 1); assert.equal(d1[0].alt, 8000);   // 더 최근(seen 작은) 위치
+  const keys = u.map(a => a.hex); assert.equal(new Set(keys).size, keys.length);                         // hex 없는 것도 서로 다른 키
+  assert.equal(T.labelOf(u.find(a => a.hex.startsWith('~n'))), '?');
+  assert.equal(T.labelOf({ hex: 'abc', flight: '', reg: '' }), 'ABC');
+});
+test('추적기: 표시 반경(showNm)으로 받는 범위만 넓히고 경보는 그대로', async () => {
+  const urls = [], ref = { kind: 'point', pts: [{ lat: 37, lon: 127 }], buffer: 5 };
+  const fetch = async u => { urls.push(String(u)); return ok({ ac: [ac('n1', 37.02, 127, 3000), ac('f1', 38.5, 127, 3000)] }); };
+  const tr = T.createTracker({ fetch, now: () => Date.UTC(2027, 0, 1) });
+  const s = await tr.poll({ ref, alertNm: 5, showNm: 100, alertFt: 10000 });
+  assert.match(urls[0], /105/);
+  assert.deepEqual(s.aircraft.map(a => [a.hex, a.alert]), [['n1', true], ['f1', false]]);
+});
+test('추적기: 5분 넘게 갱신이 없으면 목록을 비움, 위치가 튀면 항적을 새로 시작', async () => {
+  let t = Date.UTC(2027, 0, 1), fail = false, lat = 37;
+  const fetch = async () => { if (fail) throw new Error('x'); return ok({ ac: [ac('a1', lat, 127, 3000)] }); };
+  const tr = T.createTracker({ fetch, now: () => t });
+  const ref = { kind: 'point', pts: [{ lat: 37, lon: 127 }], buffer: 100 };
+  await tr.poll({ ref, alertNm: 5 }); t += 10e3; lat = 37.01; await tr.poll({ ref, alertNm: 5 });
+  assert.equal(tr.snapshot().aircraft[0].trail.length, 2);
+  t += 10e3; lat = 38; await tr.poll({ ref, alertNm: 5 });        // 10초에 약 60NM = 21,000kt → 튐
+  assert.equal(tr.snapshot().aircraft[0].trail.length, 1);
+  fail = true; t += 120e3; const s1 = await tr.poll({ ref, alertNm: 5 });
+  assert.equal(s1.stale, true); assert.equal(s1.aircraft.length, 1);   // 2분: 흐리게 유지
+  t += 200e3; const s2 = await tr.poll({ ref, alertNm: 5 });
+  assert.equal(s2.aircraft.length, 0);                                 // 5분 넘음: 비움
+});
+test('중계 서버 실패 문구: 공개 소스 차단보다 중계 서버를 먼저 알림', async () => {
+  const fetch = async u => { if (/fake/.test(u)) return { ok: false, status: 500, json: async () => ({}) }; throw new TypeError('Load failed'); };
+  await assert.rejects(fetchT({}, { fetch, relayUrl: 'https://fake.workers.dev', memory: { blocked: new Set(['adsb.lol', 'airplanes.live', 'adsb.fi', 'OpenSky']) } }), /^Error: 중계 서버 실패/);
+});
+
+test('중계 서버: 저장본이 깨져 있어도 500 이 아니라 502', async () => {
+  const M = await import('../worker/traffic-worker.js');
+  const real = globalThis.fetch, realCaches = globalThis.caches;
+  globalThis.caches = { default: { match: async k => /traffic-last/.test(k.url) ? new Response('{broken') : undefined, put: async () => {} } };
+  globalThis.fetch = async () => new Response('x', { status: 503 });
+  try {
+    const res = await M.default.fetch(new Request('https://relay.test/traffic?lat=33.11&lon=126.22&r=25', { headers: { Origin: 'https://wdp2j569cc-sys.github.io' } }), {}, {});
+    assert.equal(res.status, 502);
+  } finally { globalThis.fetch = real; if (realCaches === undefined) delete globalThis.caches; else globalThis.caches = realCaches; }
 });

@@ -1,17 +1,21 @@
 // 앱 셸 캐시 + 지도 타일 캐시 + 푸시 알림
-const CACHE = 'notam-traffic-v47';
+const CACHE = 'notam-traffic-v48';
 const TILES = 'notam-tiles-v1';
 const TILE_MAX = 3000; // 저장할 최대 타일 수 (약 50~60MB 이내)
 const SHELL = [
   './', './index.html', './notam.js', './nearby-core.js', './sections.js', './feed.js', './traffic-core.js', './traffic.js', './secure-core.js', './lock.js', './app.js', './manifest.webmanifest', './icon.svg', './icon-180.png',
-  './vendor/leaflet/leaflet.css', './vendor/leaflet/leaflet.js'
+  './icon-512.png', './vendor/leaflet/leaflet.css', './vendor/leaflet/leaflet.js',
+  './vendor/leaflet/images/layers.png', './vendor/leaflet/images/layers-2x.png', './vendor/leaflet/images/marker-icon.png',
+  './vendor/leaflet/images/marker-icon-2x.png', './vendor/leaflet/images/marker-shadow.png'
 ];
+// 같은 계정의 다른 GitHub Pages 앱과 캐시 저장소를 함께 쓰므로(같은 주소 origin), 이 앱 이름의 캐시만 정리
+const OWN = k => /^notam-(traffic|tiles)-/.test(k);
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL.map(u => new Request(u, { cache: 'reload' })))).then(() => self.skipWaiting()));
 });
 self.addEventListener('activate', e => {
-  e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== CACHE && k !== TILES).map(k => caches.delete(k)))).then(() => self.clients.claim()));
+  e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => OWN(k) && k !== CACHE && k !== TILES).map(k => caches.delete(k)))).then(() => self.clients.claim()));
 });
 
 let trimming = false, lastTrim = 0;
@@ -56,6 +60,11 @@ self.addEventListener('fetch', e => {
   const isShell = url.origin === self.location.origin &&
     (SHELL.some(s => url.href === new URL(s, self.registration.scope).href) || url.pathname.includes('/vendor/leaflet/'));
   if (!isShell) return; // 데이터는 네트워크 그대로 (앱이 마지막 결과를 따로 보관)
+  // Leaflet 은 버전이 바뀔 때만(CACHE 이름과 함께) 바뀌므로 저장본 먼저 (약한 신호에서 4초 기다리지 않게)
+  if (url.pathname.includes('/vendor/leaflet/')) {
+    e.respondWith(caches.open(CACHE).then(c => c.match(e.request, { ignoreSearch: true })).then(r => r || netOrCache(e, e.request, CACHE, 4000, true)));
+    return;
+  }
   // 네트워크 우선(브라우저 HTTP 캐시 우회해 최신), 4초 넘게 걸리거나 오류면 저장본 — 신호가 약한 현장에서도 바로 열리게
   e.respondWith(netOrCache(e, new Request(e.request.url, { cache: 'no-cache' }), CACHE, 4000, true));
 });

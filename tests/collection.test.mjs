@@ -41,9 +41,10 @@ function rig({ targets = [TARGET] } = {}) {
   };
   const sendPush = async (sub, payload) => { const f = sendFail.shift(); if (f) throw Object.assign(new Error('push ' + f), { statusCode: f }); sent.push(JSON.parse(payload)); };
   const cfg = { locations: LOCS, push: { targets, vapidPrivateKey: SECRET } };
-  const run = (over = {}) => runCollection({ store, http, sendPush, now: () => t, log: () => {} }, Object.assign({}, cfg, over));
+  const logs = [];
+  const run = (over = {}) => runCollection({ store, http, sendPush, now: () => t, log: m => logs.push(String(m)) }, Object.assign({}, cfg, over));
   return {
-    world, down, sent, sendFail, cfg, run,
+    world, down, sent, sendFail, cfg, run, logs,
     tick: (h = 1) => { t += h * H; },
     get snap() { return snap; }, get saves() { return saves; },
     set loadFail(v) { loadFail = v; }, set saveFail(v) { saveFail = v; },
@@ -191,3 +192,13 @@ test('수집 결과: 건수(count)·실패 위치가 파일 앞부분(4 KB 안)�
   assert.match(head, /"count":1[,}]/); assert.match(head, /"failedLocations":\[[^\]]*\]/);
 });
 
+
+test('공개 기록(실행 로그·notams.json)에는 대상별 전송 여부·기준 이름·마지막 전송 시각이 없음', async () => {
+  const r = rig(); r.world.RKSO = many(2); await r.run();
+  r.tick(); r.world.RKSO.push(raw('A0009/26')); await r.run();
+  assert.equal(r.sent.length, 1);
+  const pub = r.published().push.targets[0];
+  assert.deepEqual(Object.keys(pub).sort(), ['expired', 'id']);
+  const all = r.logs.join('\n');
+  assert.doesNotMatch(all, /시험장/); assert.doesNotMatch(all, /대상 1:/); assert.doesNotMatch(all, /전송|보냄/);
+});

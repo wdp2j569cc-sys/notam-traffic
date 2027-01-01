@@ -37,7 +37,7 @@ body { margin:0; background:var(--bg); color:var(--fg); font:var(--fs)/1.45 -app
 header { padding:10px max(14px, env(safe-area-inset-right)) 8px max(14px, env(safe-area-inset-left)); border-bottom:1px solid var(--line); }
 h1 { font-size:20px; margin:0 0 8px; display:flex; justify-content:space-between; align-items:center; gap:8px; }
 h1 .tools { display:flex; gap:6px; }
-h1 .tools button { min-height:36px; min-width:40px; padding:0 8px; font-size:15px; }
+h1 .tools button { min-height:44px; min-width:44px; padding:0 8px; font-size:15px; }
 .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
 .row + .row { margin-top:8px; }
 button { white-space:nowrap; }
@@ -99,7 +99,7 @@ textarea { width:100%; min-height:110px; background:var(--bg); color:var(--fg); 
 .chip button { border:0; background:none; min-height:36px; padding:0 10px; font-size:14px; }
 .chip button.x { color:var(--dim); padding:0 10px 0 2px; }
 .sw { display:inline-block; width:10px; height:10px; border-radius:3px; margin-right:6px; vertical-align:middle; }
-.leaflet-popup-content { font-size:13px; margin:10px 12px; }
+.leaflet-popup-content { font-size:13px; margin:10px 12px; overflow-wrap:anywhere; }
 .leaflet-popup-content button { min-height:32px; font-size:13px; margin-top:6px; padding:0 10px; }
 .rp-h { font-size:15px; } .rp-seg { font-weight:700; font-size:16px; margin:2px 0 8px; }
 .rp-t, .rp-all { border-collapse:collapse; width:100%; font-size:14px; }
@@ -144,8 +144,8 @@ textarea { width:100%; min-height:110px; background:var(--bg); color:var(--fg); 
 #fresh.lv1 .cat { color:#f5c451; } #fresh input { background:#1b1600; color:#fff; }
 .acicon { background:none; border:0; }
 .acicon svg { filter: drop-shadow(0 0 1.5px rgba(0,0,0,.9)); }
-.aclabel { background:rgba(0,0,0,.65); color:#fff; border:0; box-shadow:none; font:600 10.5px/1.2 -apple-system,sans-serif; padding:1px 4px; }
-.aclabel::before { display:none; }
+.aclabel { position:absolute; left:28px; top:5px; white-space:nowrap; pointer-events:none; background:rgba(0,0,0,.65); color:#fff; font:600 10.5px/1.2 -apple-system,sans-serif; padding:1px 4px; border-radius:3px; }
+.acrow.stale { opacity:.55; }
 #map.zlow .aclabel { display:none; }
 .acrow { display:flex; justify-content:space-between; gap:8px; padding:8px 10px; border:1px solid var(--line); border-radius:10px; margin-top:6px; background:var(--card); cursor:pointer; font-size:.88em; }
 .acrow.alert { border-color:var(--red); background:rgba(255,77,77,.12); }
@@ -238,6 +238,8 @@ body.op .plan-only { display:none !important; }
       <div class="row"><button id="uncheckedBtn" class="grow">미확인만 보기</button></div>
       <div class="small" style="margin-top:10px"><b>📡 실시간 항공기</b></div>
       <div class="row"><label>근접 경보 수평</label><input id="tAlertNm" inputmode="decimal" style="width:80px"> <span class="small">NM</span></div>
+      <div class="row"><label>항공기 표시 반경</label><input id="tShowNm" inputmode="decimal" placeholder="경보와 같음" style="width:96px"> <span class="small">NM (최대 250)</span></div>
+      <div class="small">멀리까지 보려면 표시 반경을 크게, 경보는 작게 두세요. 경보 수평을 크게 하면 그 안의 항공기가 모두 경보 대상이 됩니다.</div>
       <div class="row"><label>시험 고도가 없을 때 경보 고도</label><input id="tAlertFt" inputmode="numeric" style="width:96px"> <span class="small">ft 이하</span></div>
       <div class="row"><input id="relayUrl" class="grow" type="url" inputmode="url" placeholder="중계 서버 주소 (선택) https://…workers.dev" autocapitalize="none" autocorrect="off" spellcheck="false"></div>
       <div class="small">중계 서버를 넣으면 공개 소스 대신 중계 서버를 먼저 씁니다 (브라우저 차단·요청 제한 회피).</div>

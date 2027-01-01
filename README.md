@@ -64,9 +64,11 @@ eAIP 해석기는 실제 AIM Korea 원문(`tests/fixtures/eaip/<패키지>/`, �
 
 ## 실시간 항공기 (📡)
 - 📡 버튼으로 켜고 끔. 기준(내 위치·지점·구역·경로) 주변 항공기를 10초마다 받아 지도(기수 방향·편명·고도, 최근 30분 항적)와 목록으로 표시. 항적은 고도별 색(낮을수록 주황, 높을수록 파랑·보라), 항공기를 누르면 그 항적만 굵게. 이름표는 줌 11 이상에서 모두, 그보다 넓게 볼 때는 근접·비상·누른 항공기만
-- 근접 경보: 기준까지 수평 N NM(기본 5) 안 + 시험 고도 범위(±1,000ft, 없으면 10,000ft 이하) → 빨간 표시·알림·진동. 7500/7600/7700 스쿼크는 '비상'
+- 근접 경보: 기준까지 수평 N NM(기본 5) 안 + 시험 고도 범위(±1,000ft, 없으면 10,000ft 이하) → 빨간 표시·알림·진동(근접만이면 30초에 한 번). 7500/7600/7700 스쿼크는 '비상'이며 목록·알림 맨 앞
 - 소스: (중계 서버가 있으면 먼저) adsb.lol → airplanes.live → adsb.fi → OpenSky. 브라우저에서 막힌 소스는 건너뜀
-- 받는 반경: 기준 형상 크기 + max(기준 여유폭, 근접 경보 수평) + 5NM (최소 10NM, 최대 250NM). 경보 수평을 100NM으로 두면 약 105NM 안의 항공기를 모두 받음
+- 받는 반경: 기준 형상 크기 + max(기준 여유폭, 근접 경보 수평, 항공기 표시 반경) + 5NM (최소 10NM, 최대 250NM). 멀리 보려면 '항공기 표시 반경'을 크게, 경보 수평은 작게
+- 켜거나 반경을 바꾸면 지도를 받는 범위 전체에 한 번 맞춤. 이름표는 선택·비상·가까운 근접 항공기 최대 30개(줌 11 이상이면 화면 안 항공기)
+- 갱신이 60초 넘게 끊기면 회색·근접 표시 해제, 5분이 넘으면 목록을 비움. 같은 hex 중복은 최근 위치 하나만, 위치가 튀면 항적을 새로 시작
 - 📡을 켜 둔 동안에는 기준 중심 좌표와 반경이 10초마다 위 소스(또는 내 중계 서버)로 전송됨. 끄면 전송 안 함
 - '지금' 계열 조회일 때만 표시(미래 기간에는 표시 안 함). ADS-B 송출기만 보이며 관제 정보를 대체하지 않음
 
@@ -84,7 +86,7 @@ eAIP 해석기는 실제 AIM Korea 원문(`tests/fixtures/eaip/<패키지>/`, �
   - 무료 요금제 CPU 한도(실행당 10 ms) 안에 들도록: 갱신 시각이 그대로면 파일 앞부분만 보고 끝냄. 기록본 압축은 GitHub Actions가 데이터 브랜치에 함께 올리는 `notams.json.gz`·`aip.json.gz`를 그대로 씀(길이가 맞고 풀어 본 내용이 원본과 SHA-256으로 같을 때만, 없거나 안 맞으면 Worker가 직접 압축). `/status`의 `archive.notams.gzBy`가 `github`이면 정상. 파일 앞 4 KB에 갱신 시각·건수가 있고 `.gz`가 원본과 같으면 전체 해석 없이 받은 그대로 저장(`fast: true`). 형식 검사는 수집 단계(GitHub Actions)가 이미 함
 - 중계 서버 `/traffic`: adsb.lol은 6초, 늘 403인 airplanes.live·adsb.fi는 2초까지 기다림(합계 10초, 앱이 기다리는 12초 안). OpenSky는 키가 있을 때만 시도. adsb.lol 429면 시간이 남을 때만 1.5초 뒤 한 번 더. 모두 실패하면 같은 위치의 90초 안 마지막 성공 결과를 저장본으로 줌(Cache API, 안 되면 실행 환경 메모리). 앱은 저장본을 실제 자료 시각으로 표시하고, 이미 받은 것보다 오래된 저장본은 쓰지 않음
 - 앱은 GitHub에서 받지 못할 때만 중계 서버의 `/notams.json`·`/aip.json` 사본을 받음 (상태 줄에 "예비 서버(Cloudflare) 사본" 표시). 저장본보다 오래된 사본은 쓰지 않음
-- 기록 조회: `/archive?kind=notams&date=2026-12-12` (그날 보관 시각 목록), `/archive/notams/2026-12-12T02:05:31Z` (그 사본). 보관 상태는 `/status`의 `archive`
+- 기록 조회: `/archive?kind=notams&date=2026-12-12` (그날 보관 시각 목록, 날짜는 2026년~올해만, 5,000개 넘으면 `truncated`), `/archive/notams/2026-12-12T02:05:31Z` (그 사본). 보관 상태는 `/status`의 `archive` (60초 재사용)
 
 ## 신뢰성 장치 (요약)
 - **수집**: 요청 30초·회차 8분 제한, 페이지 끝까지 받았는지 확인, 위치별로 직전 대비 급감(0건·절반 미만)이면 실패로 보고 직전 수집본 유지 → 앱에 위치·마지막 정상 수집 시각 경고
@@ -101,6 +103,7 @@ eAIP 해석기는 실제 AIM Korea 원문(`tests/fixtures/eaip/<패키지>/`, �
 |---|---|
 | `index.html`, `app.js`, `lock.js`(잠금 화면), `secure-core.js`(금고·저장 키 선언·공유 링크), `notam.js`, `nearby-core.js`, `sections.js`, `feed.js`, `traffic-core.js`, `traffic.js`, `sw.js`, `manifest.webmanifest`, `icon*`, `vendor/leaflet` | 앱 (GitHub Pages) |
 | `scripts/collect.mjs` → `collection-run.mjs` (`fetch-notams.mjs`, `notify.mjs`) | NOTAM 수집 1회·푸시 알림 (Actions) |
+| `scripts/package.json`·`package-lock.json` | 알림 모듈(web-push) 버전·무결성 고정. Actions는 `npm ci --prefix scripts --ignore-scripts` |
 | `scripts/aip-update.mjs` → `aip-run.mjs` (`parse-aip.mjs`, `git-store.mjs`) | eAIP 항로·공역 갱신 1회 (Actions, 매주). `fetch-aip-raw.mjs`(원문 저장)·`trim-aip-fixture.mjs`(시험용으로 줄이기)는 개발 도구 |
 | `worker/traffic-worker.js` | Cloudflare Worker: 매시 NOTAM 수집 실행 요청(GH_TOKEN) + 실시간 항공기 중계 + 매시 30분 수집본 보관(KV). **자동 생성 파일** — `worker/relay.src.js`·`traffic-core.js`·`feed.js`를 고친 뒤 `node scripts/build-worker.mjs` (시험이 낡은 파일을 잡아냄) |
 | `tests/` | 판정·수집·알림·항공기 시험. `tests/fixtures/eaip/` 는 실제 eAIP 원문(줄인 것) |
@@ -110,5 +113,6 @@ eAIP 해석기는 실제 AIM Korea 원문(`tests/fixtures/eaip/<패키지>/`, �
 - 저장소는 GitHub Pages 무료 사용을 위해 **공개**. 코드·NOTAM·AIP는 공개 정보이고 비밀값은 저장소에 없음
 - 비밀값은 GitHub Secrets에만: `VAPID_PRIVATE_KEY`, `PUSH_TARGETS`(기기 구독 정보와 기준 좌표 포함)
 - Cloudflare Worker Secret `GH_TOKEN`: 이 저장소만·Actions 권한만 가진 fine-grained 토큰 (만료 시 새로 발급해 교체)
+- 저장소가 공개이므로 실행 기록과 notams.json에는 알림 대상별 전송 여부·마지막 전송 시각·기준 이름을 남기지 않음 (합계·만료 여부만)
 - 앱의 기준·시험장·위치는 기기 안에서만 암호화 보관. 예외: 📡 실시간 항공기를 켜면 기준 중심·반경이 항공기 소스로 전송, 알림을 켜면 등록한 기준이 PUSH_TARGETS(GitHub Secret)에 들어감
 - 콘텐츠 보안 정책(CSP): `index.html`·`worker-copy.html` 머리에 있음. 이 사이트의 `.js` 파일만 실행하고 `connect-src`에 적은 서버와만 통신. 화면 글에는 onclick 속성 대신 `data-act`를 쓰고(`app.js` ACTS), 새 서버나 `workers.dev`가 아닌 중계 주소를 쓰려면 `connect-src`에 더할 것 (`tests/csp.test.mjs`가 확인)

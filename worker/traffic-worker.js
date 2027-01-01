@@ -49,18 +49,22 @@ let lastDispatch = null; // KV가 없을 때 같은 인스턴스 안에서만 �
 const MIN_GAP_MS = 50 * 60 * 1000;     // 수집 요청 최소 간격
 const STATUS_CACHE_MS = 5 * 60 * 1000; // /status 의 GitHub 조회 결과 재사용 (토큰 요청 한도 보호)
 let runsCache = null;
+const STATUS_BODY_MS = 60 * 1000;      // /status 응답 전체 재사용
+let statusCache = null;
 
 export default {
   async scheduled(event, env = {}, ctx = {}) {
+    statusCache = null;   // 예약 실행이 상태를 바꾸므로 /status 재사용 내용 비움
     if (event && event.cron === ARCHIVE_CRON) {   // 매시 30분: 보관만 (GitHub Actions는 건드리지 않음)
-      const a = archiveData(env);
+      // 실패는 KV 기록 외에 로그(Workers Logs)에도 남김 → 대시보드·로그 검색으로 알아챌 수 있게
+      const a = archiveData(env).then(r => { if (r.error || (r.notams && r.notams.error) || (r.aip && r.aip.error)) console.error('archive 실패', JSON.stringify({ error: r.error, notams: r.notams && r.notams.error, aip: r.aip && r.aip.error })); return r; });
       if (ctx.waitUntil) ctx.waitUntil(a); else await a;
       return;
     }
     // 예약 주기를 실수로 짧게(예: 매분) 넣어도 50분에 한 번만 요청 → Actions 연속 사용 방지
     const p = loadDispatch(env).then(last => {
       if (last && last.ok && Date.now() - Date.parse(last.at) < MIN_GAP_MS) return last;
-      return dispatchWorkflow(env).then(r => saveDispatch(env, r));
+      return dispatchWorkflow(env).then(r => { if (!r.ok) console.error('수집 요청 실패', r.error); return saveDispatch(env, r); });
     });
     if (ctx.waitUntil) ctx.waitUntil(p); else await p;
   },
@@ -78,8 +82,12 @@ export default {
     if (req.method !== 'GET') return json({ error: 'GET만 허용' }, 405, cors);
     const url = new URL(req.url);
     if (url.pathname === '/' || url.pathname === '/status') {
-      return json({ ok: true, service: 'notam-traffic relay', endpoints: ['/traffic', '/status', '/notams.json', '/aip.json', '/archive'], allowedOrigins: allowed,
-        collect: await collectStatus(env), archive: await loadArchiveState(env) }, 200, cors);
+      // 누구나 열 수 있는 주소라 KV 읽기(하루 무료 10만 회)를 지키려고 60초 동안 같은 내용 재사용 (같은 실행 환경 안)
+      if (!statusCache || Date.now() - statusCache.t > STATUS_BODY_MS) {
+        statusCache = { t: Date.now(), v: { ok: true, service: 'notam-traffic relay', endpoints: ['/traffic', '/status', '/notams.json', '/aip.json', '/archive'], allowedOrigins: allowed,
+          collect: await collectStatus(env), archive: await loadArchiveState(env) } };
+      }
+      return json(statusCache.v, 200, cors);
     }
     // 다른 사이트가 이 중계 서버를 쓰지 못하게 (주소창에서 직접 열어 보는 시험은 허용)
     if (origin && !okOrigin) return json({ error: '허용되지 않은 출처: ' + origin }, 403, cors);
@@ -102,8 +110,10 @@ export default {
     if (!out.ok) {
       const hit = cache ? await cache.match(lastKey) : null;
       const lastText = hit ? await hit.text() : lastGoodMem.get(lastKey.url);
-      if (lastText) {
-        const j = JSON.parse(lastText), age = Math.round((Date.now() - j.time) / 1000);
+      let j = null;
+      try { j = lastText ? JSON.parse(lastText) : null; } catch (e) { j = null; }   // 저장본이 깨졌으면 없는 것으로 (500 대신 502)
+      if (j && Array.isArray(j.aircraft)) {
+        const age = Math.round((Date.now() - j.time) / 1000);
         if (age <= LAST_GOOD_SEC) {
           const body = JSON.stringify({ aircraft: j.aircraft, source: `${j.source}, ${age}초 전 저장본`, errors: out.errors, time: j.time, savedAgeSec: age });
           return new Response(body, { status: 200, headers: Object.assign({ 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Cache': 'LAST' }, cors) });
@@ -269,6 +279,8 @@ const FEEDC = globalThis.FEED;
 (function (root) {
   'use strict';
   const num = v => (v != null && v !== '' && isFinite(+v) ? +v : null);
+  /** 글자·숫자만 문자열로 (객체·배열이 "[object Object]" 로 보이지 않게) */
+  const str = v => (typeof v === 'string' ? v : typeof v === 'number' && isFinite(v) ? String(v) : '');
 
   /** readsb 형식(adsb.lol·airplanes.live·adsb.fi·중계 서버) → 공통 형식. 배열이 아니면 형식 오류 */
   function readsb(ac, src) {
@@ -276,12 +288,12 @@ const FEEDC = globalThis.FEED;
     return ac.filter(a => a && num(a.lat) != null && num(a.lon) != null).map(a => {
       const ground = a.alt_baro === 'ground' || a.ground === true;
       return {
-        hex: String(a.hex || '').toLowerCase(), flight: String(a.flight || '').trim(), reg: String(a.r || a.reg || ''), type: String(a.t || a.type || ''),
+        hex: str(a.hex).toLowerCase(), flight: str(a.flight).trim(), reg: str(a.r || a.reg), type: str(a.t || a.type),
         lat: +a.lat, lon: +a.lon, ground,
-        alt: ground ? 0 : (typeof a.alt_baro === 'number' ? a.alt_baro : typeof a.alt === 'number' ? a.alt : typeof a.alt_geom === 'number' ? a.alt_geom : null),
+        alt: ground ? 0 : (num(a.alt_baro) ?? num(a.alt) ?? num(a.alt_geom)),   // "35000" 같은 숫자 문자열도 고도로
         gs: num(a.gs), track: num(a.track) ?? num(a.true_heading),
         vr: num(a.baro_rate) ?? num(a.geom_rate) ?? num(a.vr),
-        squawk: String(a.squawk || ''), seen: num(a.seen_pos) ?? num(a.seen), src: a.src || src
+        squawk: str(a.squawk), seen: num(a.seen_pos) ?? num(a.seen), src: str(a.src) || src
       };
     });
   }
@@ -350,7 +362,8 @@ const FEEDC = globalThis.FEED;
         errors.push(`${name}: ${cors ? '브라우저 차단' : why(e)}`);
       }
     }
-    const err = new Error(order.length ? '모든 소스 실패' : '공개 소스가 모두 브라우저에서 차단됨');
+    // 중계 서버가 있는데 실패했으면 그것이 주된 원인 (공개 소스는 iPhone Safari 에서 대개 막혀 있음)
+    const err = new Error(d.relayUrl ? '중계 서버 실패' + (order.length ? ', 공개 소스도 실패' : ', 공개 소스는 브라우저 차단') : order.length ? '모든 소스 실패' : '공개 소스가 모두 브라우저에서 차단됨');
     err.errors = errors;
     throw err;
   }
@@ -367,7 +380,8 @@ async function openSkyToken(env) {
   if (osToken && Date.now() < osExp) return osToken;
   const r = await fetch('https://auth.opensky-network.org/auth/realms/opensky-network/protocol/openid-connect/token', {
     method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams({ grant_type: 'client_credentials', client_id: env.OPENSKY_CLIENT_ID, client_secret: env.OPENSKY_CLIENT_SECRET || '' })
+    body: new URLSearchParams({ grant_type: 'client_credentials', client_id: env.OPENSKY_CLIENT_ID, client_secret: env.OPENSKY_CLIENT_SECRET || '' }),
+    signal: AbortSignal.timeout(2000)   // /traffic 시간 예산 안에서
   });
   if (!r.ok) return null;
   const j = await r.json();
@@ -410,7 +424,8 @@ export async function dispatchWorkflow(env, fetchImpl = fetch) {
   if (!env.GH_TOKEN) return { at, ok: false, error: 'GH_TOKEN 없음 — Worker Settings → Variables and Secrets에 Secret으로 추가' };
   try {
     const r = await fetchImpl(`https://api.github.com/repos/${ghRepo(env)}/actions/workflows/${ghWorkflow(env)}/dispatches`, {
-      method: 'POST', headers: Object.assign({ 'Content-Type': 'application/json' }, ghHeaders(env)), body: JSON.stringify({ ref: env.GH_REF || 'main' })
+      method: 'POST', headers: Object.assign({ 'Content-Type': 'application/json' }, ghHeaders(env)), body: JSON.stringify({ ref: env.GH_REF || 'main' }),
+      signal: AbortSignal.timeout(10000)
     });
     if (r.status === 204 || r.status === 200) return { at, ok: true };
     const t = (await r.text().catch(() => '')).slice(0, 160);
@@ -440,7 +455,7 @@ async function collectStatus(env, fetchImpl = fetch) {
   if (cache) { try { const h = await cache.match(ck); if (h) return Object.assign(out, await h.json(), { cached: true }); } catch (e) { /* 무시 */ } }
   if (env.GH_TOKEN) {
     try {
-      const r = await fetchImpl(`https://api.github.com/repos/${ghRepo(env)}/actions/workflows/${ghWorkflow(env)}/runs?per_page=3`, { headers: ghHeaders(env) });
+      const r = await fetchImpl(`https://api.github.com/repos/${ghRepo(env)}/actions/workflows/${ghWorkflow(env)}/runs?per_page=3`, { headers: ghHeaders(env), signal: AbortSignal.timeout(5000) });
       if (r.ok) out.recentRuns = ((await r.json()).workflow_runs || []).map(x => ({ at: x.created_at, event: x.event, status: x.status, result: x.conclusion }));
       else out.recentRunsError = 'HTTP ' + r.status;
     } catch (e) { out.recentRunsError = e.message; }
@@ -539,6 +554,7 @@ export async function archiveData(env, fetchImpl = fetch) {
       // 빠른 길: 수집기(GitHub Actions)가 이미 같은 형식 검사(feed.js)를 거쳐 올린 파일이고, 함께 올린 .gz 가
       // 받은 원본과 길이·CRC32 까지 같으면 전체 해석 없이 받은 그대로 저장 (무료 CPU 한도 10 ms 대비)
       const head = peekHead(kind, buf);
+      if (head && prev.stamp === head.stamp) { next[kind] = Object.assign({}, prev, { checkedAt: at, error: null }); continue; }   // 갱신 시각이 512바이트 뒤에 있어도 다시 쓰지 않게
       if (head) {
         const gh = await githubGz(url, buf, fetchImpl);
         if (gh) {
@@ -584,18 +600,25 @@ async function serveArchive(env, url, cors) {
   }
   const kind = url.searchParams.get('kind') || 'notams', date = url.searchParams.get('date') || '';
   if (url.pathname !== '/archive' || !/^(notams|aip)$/.test(kind) || !/^\d{4}(-\d\d(-\d\d)?)?$/.test(date)) return json({ error: '사용: /archive?kind=notams&date=2026-12-12' }, 400, cors);
+  // 있을 수 없는 날짜로 KV 목록 조회(하루 무료 1,000회)를 쓰지 않게: 2026년 ~ 올해, 월 01~12, 일 01~31
+  const [y, mo, dd] = date.split('-').map(Number);
+  if (y < 2026 || y > new Date().getUTCFullYear() || (mo != null && (mo < 1 || mo > 12)) || (dd != null && (dd < 1 || dd > 31))) return json({ error: '보관 범위 밖의 날짜: ' + date }, 400, cors);
   // 목록 조회는 KV 무료 한도(하루 1,000회)를 쓰므로 5분 재사용
   const ck = new Request(`https://cache.local/archive/${kind}/${date}`);
   const cache = typeof caches !== 'undefined' ? caches.default : null;
   if (cache) { const h = await cache.match(ck); if (h) return new Response(await h.text(), { status: 200, headers: Object.assign({ 'Content-Type': 'application/json; charset=utf-8', 'X-Cache': 'HIT' }, cors) }); }
   const items = [];
   let cursor;
-  do {
-    const r = await env.NOTAM_KV.list({ prefix: `${kind}:hist:${date}`, cursor, limit: 1000 });
-    for (const k of r.keys) items.push(Object.assign({ at: k.name.slice(kind.length + 6) }, k.metadata || {}));
-    cursor = r.list_complete ? null : r.cursor;
-  } while (cursor && items.length < 5000);
-  const body = JSON.stringify({ kind, date, count: items.length, items });
+  try {
+    do {
+      const r = await env.NOTAM_KV.list({ prefix: `${kind}:hist:${date}`, cursor, limit: 1000 });
+      for (const k of r.keys) items.push(Object.assign({ at: k.name.slice(kind.length + 6) }, k.metadata || {}));
+      cursor = r.list_complete ? null : r.cursor;
+    } while (cursor && items.length < 5000);
+  } catch (e) {
+    return json({ error: '보관 목록을 지금 읽을 수 없음 (KV 한도 초과 등) — 잠시 뒤 다시', detail: String(e.message || e).slice(0, 120) }, 503, cors);
+  }
+  const body = JSON.stringify(Object.assign({ kind, date, count: items.length, items }, cursor ? { truncated: true } : {}));
   if (cache) { try { await cache.put(ck, new Response(body, { headers: { 'Cache-Control': 'max-age=300' } })); } catch (e) { /* 무시 */ } }
   return new Response(body, { status: 200, headers: Object.assign({ 'Content-Type': 'application/json; charset=utf-8' }, cors) });
 }

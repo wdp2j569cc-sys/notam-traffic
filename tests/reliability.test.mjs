@@ -97,9 +97,9 @@ const list = raws => raws.map(r => N.parseNotam(r));
 test('알림: 수집 실패 위치의 새 NOTAM은 보류했다가 복구 후 보냄', () => {
   const cur = list([mkRaw('A0001/26', 'RKRR'), mkRaw('M0002/26', 'RKSO')]);
   const handled = new Set(['A0001/26|RKRR']);
-  const p1 = P.planTarget(target, cur, handled, Date.now(), new Set(['RKSO']));
+  const p1 = P.planTarget(target, cur, handled, Date.UTC(2026, 10, 28), new Set(['RKSO']));
   assert.equal(p1.msg, null); assert.equal(p1.deferred, 1);
-  const p2 = P.planTarget(target, cur, handled, Date.now(), new Set());
+  const p2 = P.planTarget(target, cur, handled, Date.UTC(2026, 10, 28), new Set());
   assert.ok(p2.msg); assert.deepEqual(p2.hitKeys, ['M0002/26|RKSO']);
 });
 test('알림: 7일 뒤 시작은 보류, 7일 안으로 들어오면 보냄', () => {

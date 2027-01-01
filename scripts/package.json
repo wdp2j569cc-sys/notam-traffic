@@ -1,0 +1,6 @@
+{
+  "name": "notam-push-deps",
+  "private": true,
+  "description": "GitHub Actions 알림 전송용 의존성 (버전 고정: package-lock.json, 설치는 npm ci --ignore-scripts)",
+  "dependencies": { "web-push": "3.6.7" }
+}

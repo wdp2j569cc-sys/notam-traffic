@@ -140,3 +140,30 @@ test('보관 CPU 줄이기: 갱신 시각이 그대로면 앞부분만 보고 �
   const bad = await W.archiveData(env, src({ notams: notams('2026-12-12T05:00:00Z').slice(0, 80), aip: aip('2026-12-09T18:30:00Z') }));
   assert.ok(bad.notams.error); assert.equal(bad.notams.stamp, '2026-12-12T02:00:00Z');
 });
+
+test('보관 조회 보호: 범위 밖 날짜는 KV 목록 조회 없이 400, KV 오류는 CORS 붙은 503, 잘린 목록 표시', async () => {
+  const env = { NOTAM_KV: kv() };
+  let lists = 0; const realList = env.NOTAM_KV.list.bind(env.NOTAM_KV);
+  env.NOTAM_KV.list = async o => { lists++; return realList(o); };
+  const get = p => W.default.fetch(new Request('https://relay.test' + p, { headers: { Origin: ORIGIN } }), env, {});
+  for (const d of ['1999', '2025-12-31', '9999', '2026-13', '2026-12-32', '2026-00-10']) assert.equal((await get('/archive?kind=notams&date=' + d)).status, 400, d);
+  assert.equal(lists, 0);
+  assert.equal((await get('/archive?kind=notams&date=2026-12')).status, 200);
+  env.NOTAM_KV.list = async () => { throw new Error('KV list limit exceeded'); };
+  const r = await get('/archive?kind=aip&date=2026-11');
+  assert.equal(r.status, 503); assert.equal(r.headers.get('Access-Control-Allow-Origin'), ORIGIN); assert.match((await r.json()).error, /잠시 뒤/);
+  let page = 0;
+  env.NOTAM_KV.list = async () => ({ keys: Array.from({ length: 1000 }, (_, i) => ({ name: `notams:hist:2026-10-01T00:${page}:${i}Z` })), list_complete: false, cursor: 'c' + ++page });
+  const big = await (await get('/archive?kind=notams&date=2026-10')).json();
+  assert.equal(big.count, 5000); assert.equal(big.truncated, true);
+});
+
+test('보관 빠른 길: 갱신 시각이 그대로면(앞 512바이트 밖에 있어도) 다시 쓰지 않음', async () => {
+  const env = { NOTAM_KV: kv() };
+  const pad = JSON.stringify({ source: 'T'.repeat(600), updated: '2026-12-12T02:00:00Z', count: 3, failedLocations: [], locStatus: {}, notams: ['A0', 'A1', 'A2'] });
+  const files = { notams: pad, notamsGz: gzipSync(pad), aip: aip('2026-12-09T18:30:00Z') };
+  await W.archiveData(env, src(files));
+  const n0 = env.NOTAM_KV.puts.length;
+  await W.archiveData(env, src(files));
+  assert.deepEqual(env.NOTAM_KV.puts.slice(n0).map(p => p.k), ['archive:last']);
+});

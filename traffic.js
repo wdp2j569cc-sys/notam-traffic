@@ -23,7 +23,7 @@
   }
 
   /**
-   * 근접 판정. 각 항공기에 distNm(기준 형상까지), inside, altIn, alert, emergency 를 붙여 경보 먼저·가까운 순으로 정렬
+   * 근접 판정. 각 항공기에 distNm(기준 형상까지), inside, altIn, alert, emergency 를 붙여 비상 → 근접 → 가까운 순으로 정렬
    * opts: {alertNm, altLo, altHi} — 고도 범위가 없으면 alertFt 이하(기본 10,000ft)만 경보
    */
   function assess(aircraft, ref, opts) {
@@ -40,8 +40,22 @@
         alert: !a.ground && d <= o.alertNm && altIn,
         emergency: EMERG[a.squawk] || null
       });
-    }).sort((x, y) => (y.alert - x.alert) || (x.distNm - y.distNm));
+    }).sort((x, y) => (!!y.emergency - !!x.emergency) || (y.alert - x.alert) || (x.distNm - y.distNm));
   }
+  /** 같은 hex 가 두 번 오면 최근 위치(seen 작은 것) 하나만. hex 가 없으면 이름으로 임시 키(~이름), 이름도 없으면 순번 */
+  function dedupe(list) {
+    const by = new Map();
+    list.forEach((a, i) => {
+      const hex = typeof a.hex === 'string' && /^[~\w-]{1,16}$/.test(a.hex) ? a.hex : '';
+      const key = hex || '~' + (a.flight || a.reg || 'n' + i);
+      const x = Object.assign({}, a, { hex: key });
+      const prev = by.get(key);
+      if (!prev || (x.seen != null && (prev.seen == null || x.seen < prev.seen))) by.set(key, x);
+    });
+    return [...by.values()];
+  }
+  /** 화면·알림에 쓰는 이름: 호출부호 → 등록기호 → hex(대문자). hex 가 임시 키(~)면 '?' */
+  const labelOf = a => a.flight || a.reg || (a.hex && a.hex[0] !== '~' ? a.hex.toUpperCase() : '') || '?';
 
   /** 항적 색: 고도(ft) 구간별. 낮을수록 따뜻한 색, 높을수록 차가운 색 */
   const ALT_COLORS = {
@@ -72,21 +86,23 @@
     if (a.alt == null) return '고도 ?';
     return a.alt >= 18000 ? 'FL' + String(Math.round(a.alt / 100)).padStart(3, '0') : Math.round(a.alt).toLocaleString() + 'ft';
   }
-  const label = a => a.flight || a.reg || a.hex;
   function alertTextOf(list) {
     if (!list.length) return null;
-    return '⚠︎ ' + list.slice(0, 3).map(a => `${a.emergency ? a.emergency + ' ' : '근접 '}${label(a)} ${a.inside ? '기준 안' : a.distNm.toFixed(1) + 'NM'} ${altText(a)}`).join(' / ') +
+    return '⚠︎ ' + list.slice(0, 3).map(a => `${a.emergency ? a.emergency + ' ' : '근접 '}${labelOf(a)} ${a.inside ? '기준 안' : a.distNm.toFixed(1) + 'NM'} ${altText(a)}`).join(' / ') +
       (list.length > 3 ? ` 외 ${list.length - 3}` : '');
   }
 
   /**
-   * 추적기. deps: {fetch?, now?, prefStore?: {get(), set(name)}, init?, trailMax=180, trailTtlMs=1800e3, staleMs=60e3, marginNm=5}
+   * 추적기. deps: {fetch?, now?, prefStore?: {get(), set(name)}, init?, trailMax=180, trailTtlMs=1800e3, staleMs=60e3, dropMs=300e3, marginNm=5, jumpKt=1500}
+   * 자료가 dropMs(5분) 넘게 갱신되지 않으면 목록을 비움 (오래된 위치를 실시간처럼 두지 않게)
+   * 항적: 두 점 사이 속도가 jumpKt 를 넘으면(위치 오류·다른 기체) 선을 잇지 않고 새로 시작
    * 항적: 10초마다 받으면 180점 = 약 30분. 점 = [lat, lon, 고도ft(지상이면 0, 모르면 null)]
-   * poll(q) q = {ref, relayUrl?, alertNm, alertFt, altLo?, altHi?, active=true} → Snapshot (거부하지 않음)
+   * poll(q) q = {ref, relayUrl?, alertNm, showNm?, alertFt, altLo?, altHi?, active=true} → Snapshot (거부하지 않음)
+   *   받는 반경은 max(근접 경보 수평, 표시 반경 showNm) 기준
    * Snapshot = {aircraft[{…, trail}], counts{total,alert,emergency}, newAlerts, alertText, source, relay, t, ageSec, stale, error, errors}
    */
   function createTracker(deps) {
-    const d = Object.assign({ now: Date.now, trailMax: 180, trailTtlMs: 1800e3, staleMs: 60e3, marginNm: 5, init: { cache: 'no-store' } }, deps);
+    const d = Object.assign({ now: Date.now, trailMax: 180, trailTtlMs: 1800e3, staleMs: 60e3, dropMs: 300e3, marginNm: 5, jumpKt: 1500, init: { cache: 'no-store' } }, deps);
     const fetchImpl = d.fetch || ((...a) => fetch(...a));
     let st, mem, relay = null, inflight = null;
     function reset() {
@@ -96,7 +112,8 @@
     reset();
     function snapshot(active = true) {
       const now = d.now(), ageSec = st.t ? Math.round((now - st.t) / 1000) : null;
-      const list = active ? st.list.map(a => Object.assign({}, a, { trail: (st.trails[a.hex] || []).map(p => [p[0], p[1], p[3]]) })) : [];
+      const drop = ageSec != null && ageSec * 1000 > d.dropMs;
+      const list = active && !drop ? st.list.map(a => Object.assign({}, a, { trail: (st.trails[a.hex] || []).map(p => [p[0], p[1], p[3]]) })) : [];
       return {
         aircraft: list, counts: { total: list.length, alert: list.filter(a => a.alert).length, emergency: list.filter(a => a.emergency).length },
         newAlerts: st.newAlerts, alertText: alertTextOf(st.newAlerts), source: st.source, relay: st.relay, t: st.t, ageSec,
@@ -109,21 +126,24 @@
       if ((q.relayUrl || '') !== relay) { relay = q.relayUrl || ''; mem.blocked.clear(); }   // 주소가 바뀌면 차단 기억 초기화
       if (d.prefStore && mem.pref == null) mem.pref = d.prefStore.get() || null;
       try {
-        const qc = queryCircle(q.ref, d.marginNm, q.alertNm);   // 근접 경보 수평까지는 항상 받음
+        const qc = queryCircle(q.ref, d.marginNm, Math.max(+q.alertNm || 0, +q.showNm || 0));   // 근접 경보 수평·표시 반경 중 큰 쪽까지 받음
         const res = await CORE.fetchTraffic(qc, { fetch: fetchImpl, now: d.now, relayUrl: q.relayUrl, memory: mem, init: d.init });
         if (!res.relay) { mem.pref = res.source; if (d.prefStore) d.prefStore.set(res.source); }
         const dataT = d.now() - (res.savedAgeSec || 0) * 1000;   // 중계 서버 저장본이면 실제 자료 시각
         // 이미 받은 것보다 오래된 저장본이면 쓰지 않음 (항적이 거꾸로 가지 않게). 목록은 그대로 두고 지연으로 알림
         // 5초 여유: 저장본 나이는 서버 기준·초 단위라 같은 자료도 1초 안팎 어긋남
         if (st.t && dataT < st.t - 5000) { const e = new Error(`오래된 저장본(${res.savedAgeSec}초 전)이라 건너뜀`); e.errors = res.errors || []; throw e; }
-        st.list = assess(res.aircraft, q.ref, { alertNm: +q.alertNm || 5, altLo: q.altLo, altHi: q.altHi, alertFt: +q.alertFt || 10000 }).filter(a => a.distNm <= qc.r);
+        st.list = assess(dedupe(res.aircraft), q.ref, { alertNm: +q.alertNm || 5, altLo: q.altLo, altHi: q.altHi, alertFt: +q.alertFt || 10000 }).filter(a => a.distNm <= qc.r);
         // 'N초 전' 표시와 60초 넘으면 회색(stale)은 실제 자료 시각 기준
         Object.assign(st, { source: res.source, relay: res.relay, t: dataT, error: null, errors: res.errors || [] });
         const now = st.t;
         for (const a of st.list) {
           const tr = st.trails[a.hex] || (st.trails[a.hex] = []);
           const last = tr[tr.length - 1];
-          if (!last || last[0] !== a.lat || last[1] !== a.lon) tr.push([a.lat, a.lon, now, a.ground ? 0 : a.alt == null ? null : a.alt]);
+          // 속도가 비현실적이면(위치 튐) 이전 항적을 끊고 새로 시작
+          if (last && now > last[2] && distNm(last[0], last[1], a.lat, a.lon) / ((now - last[2]) / 3600e3) > d.jumpKt) tr.length = 0;
+          const prev = tr[tr.length - 1];
+          if (!prev || prev[0] !== a.lat || prev[1] !== a.lon) tr.push([a.lat, a.lon, now, a.ground ? 0 : a.alt == null ? null : a.alt]);
           if (tr.length > d.trailMax) tr.shift();
           if ((a.alert || a.emergency) && !st.alerted.has(a.hex)) { st.alerted.add(a.hex); st.newAlerts.push(a); }
         }
@@ -145,7 +165,7 @@
     };
   }
 
-  const api = { createTracker, assess, queryCircle, altText, altColor, trailSegments, ALT_COLORS, EMERG };
+  const api = { createTracker, assess, dedupe, labelOf, queryCircle, altText, altColor, trailSegments, ALT_COLORS, EMERG };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.TRAFFIC = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

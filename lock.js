@@ -62,11 +62,13 @@ function lockMain() {
     return el;
   }
   const failState = () => pub.get('nn_lockfail', { n: 0, until: 0 });
+  const iosTab = () => /iP(hone|ad|od)/.test(navigator.userAgent) && !navigator.standalone && !(window.matchMedia && matchMedia('(display-mode: standalone)').matches);
 
   function showSetup() {
     const hadPlain = S.SENSITIVE.some(k => LS.getItem(k) != null);
     const el = screen(`<h2>🔒 앱 암호 설정</h2>
       <p>저장한 기준·시험장, 위치 기록, 확인 체크, 조회 조건을 이 암호로 암호화해 이 기기에만 보관합니다.${hadPlain ? ' 기존에 저장된 정보도 암호화로 옮깁니다.' : ''}<br><b style="color:#f5c451">암호를 잊으면 저장 정보를 복구할 수 없습니다.</b></p>
+      ${iosTab() ? '<p>📱 Safari 탭으로 열었습니다. 공유 → <b style="color:#e6edf3">홈 화면에 추가</b>한 앱으로 쓰세요. 탭에서 저장한 정보는 홈 화면 앱으로 옮겨지지 않고, 7일 넘게 열지 않으면 Safari가 지울 수 있습니다. 홈 화면 앱은 통신되는 곳에서 한 번 열어 두면 오프라인에서도 열립니다.</p>' : ''}
       <form id="lf"><input type="password" id="p1" autocomplete="new-password" placeholder="새 암호 (10자 이상)">
       ${meterHtml('pm1')}
       <input type="password" id="p2" autocomplete="new-password" placeholder="암호 확인">
@@ -118,15 +120,17 @@ function lockMain() {
     };
   }
 
-  /** 예전 기준(6자)으로 만든 약한 암호 → 새 암호로 바꾸기 권유 (나중에 가능) */
+  /** 예전 기준(6자)으로 만든 약한 암호 → 새 암호로 바꾸기. '나중에'는 LATER_MAX 번까지만 (약한 암호가 계속 남지 않게) */
+  const LATER_MAX = 3;
   function showUpgrade(oldPw) {
+    const later = pub.get('nn_pwlater', { n: 0 }).n || 0, canLater = later < LATER_MAX;
     const el = screen(`<h2>🔐 암호를 강하게 바꿔 주세요</h2>
       <p>지금 암호(${[...oldPw].length}자)는 기기 데이터를 빼낸 사람이 컴퓨터로 대입하면 짧은 시간에 풀릴 수 있습니다. <b style="color:#e6edf3">10자 이상, 영문·숫자·기호를 섞은 암호</b>를 권합니다.</p>
       <form id="uf"><input type="password" id="n1" autocomplete="new-password" placeholder="새 암호 (10자 이상)">
       ${meterHtml('um1')}
       <input type="password" id="n2" autocomplete="new-password" placeholder="새 암호 확인">
       <div class="err" id="ue"></div><button id="ub">새 암호로 바꾸기</button></form>
-      <button class="link" id="ulater">나중에 (다음에 열 때 다시 묻습니다)</button>`);
+      ${canLater ? `<button class="link" id="ulater">나중에 (${LATER_MAX - later}번 더 미룰 수 있습니다)</button>` : '<p>여러 번 미루어 이번에는 바꾸어야 계속할 수 있습니다.</p>'}`);
     bindMeter($('n1'), $('um1'));
     el.querySelector('#uf').onsubmit = async e => {
       e.preventDefault();
@@ -134,10 +138,10 @@ function lockMain() {
       if (!ck.ok) { $('ue').textContent = ck.msg; return; }
       if (a !== b) { $('ue').textContent = '두 암호가 다릅니다.'; return; }
       $('ub').disabled = true; $('ub').textContent = '암호화 중…';
-      try { await changePassword(oldPw, a); start(); }
+      try { await changePassword(oldPw, a); pub.remove('nn_pwlater'); start(); }
       catch (err) { $('ue').textContent = '변경 실패: ' + err.message; $('ub').disabled = false; $('ub').textContent = '새 암호로 바꾸기'; }
     };
-    el.querySelector('#ulater').onclick = () => start();
+    if (canLater) el.querySelector('#ulater').onclick = () => { pub.set('nn_pwlater', { n: later + 1 }); start(); };
   }
 
   // ───────── 잠금 해제 후 ─────────
@@ -154,6 +158,8 @@ function lockMain() {
     };
     const el = $('lock'); if (el) el.remove();
     document.body.classList.remove('locked');
+    // 저장 공간을 '지속'으로 요청 (Safari 탭에서 7일 넘게 안 열면 지워질 수 있는 것을 줄임. 홈 화면 앱은 원래 제외)
+    try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {}); } catch (e) { /* 지원 안 함 */ }
     document.addEventListener('visibilitychange', () => {
       const m = window.SECURE.getAutoMin();
       if (document.hidden) {
@@ -182,6 +188,8 @@ function lockMain() {
   }
 
   // ───────── 시작 ─────────
+  // 오프라인 준비(서비스 워커)는 잠금 해제 전에 등록: 처음 연 뒤 암호를 넣기 전이라도 앱 파일을 저장해 두게
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).catch(() => {});
   document.body.classList.add('locked');
   if (!window.crypto || !crypto.subtle) {
     screen('<h2>⚠︎ 암호화를 쓸 수 없는 환경</h2><p>HTTPS 주소(https://…github.io)로 열어 주세요.</p>');

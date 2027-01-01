@@ -18,9 +18,9 @@
     // 평문: 공개 데이터·화면 설정
     nn_data: { sensitive: false }, nn_aip: { sensitive: false }, nn_aipOn: { sensitive: false }, nn_base: { sensitive: false },
     nn_map: { sensitive: false }, nn_night: { sensitive: false }, nn_op: { sensitive: false }, nn_relayUrl: { sensitive: false },
-    nn_traffic: { sensitive: false }, nn_tAlertNm: { sensitive: false }, nn_tAlertFt: { sensitive: false }, nn_trafSrc: { sensitive: false },
+    nn_traffic: { sensitive: false }, nn_tAlertNm: { sensitive: false }, nn_tShowNm: { sensitive: false }, nn_tAlertFt: { sensitive: false }, nn_trafSrc: { sensitive: false },
     // 잠금 자체
-    nn_vault: { sensitive: false, internal: true }, nn_lockcfg: { sensitive: false }, nn_lockfail: { sensitive: false }
+    nn_vault: { sensitive: false, internal: true }, nn_lockcfg: { sensitive: false }, nn_lockfail: { sensitive: false }, nn_pwlater: { sensitive: false }
   };
   for (const [k, v] of Object.entries(KEYS)) if (typeof v.sensitive !== 'boolean') throw new Error('KEYS.' + k + ': sensitive 미지정');
   const SENSITIVE = Object.keys(KEYS).filter(k => KEYS[k].sensitive);
@@ -72,7 +72,7 @@
     };
   }
   /** 암호를 잊었을 때: 금고와 민감 키 평문 잔재 삭제 */
-  function wipe(st) { st.removeItem(VAULT); st.removeItem('nn_lockfail'); SENSITIVE.forEach(k => st.removeItem(k)); }
+  function wipe(st) { st.removeItem(VAULT); st.removeItem('nn_lockfail'); st.removeItem('nn_pwlater'); SENSITIVE.forEach(k => st.removeItem(k)); }
 
   function iterOf(o) {
     const it = (o && o.iterations) || ITER;

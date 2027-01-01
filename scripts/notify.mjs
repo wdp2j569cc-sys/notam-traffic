@@ -100,19 +100,18 @@ export async function notifyTargets({ prevNotams, cur, stateText, targets, secre
   const prevKeys = prevNotams ? prevNotams.map(r => C.keyOf(N.parseNotam(r))) : null;
 
   const status = [];
-  let sent = 0, failed = 0, deferred = 0;
+  let sent = 0, failed = 0, deferred = 0, expiredN = 0;   // 실행 기록(공개)에는 대상별 줄·기준 이름 없이 합계만
   const deliver = async (i, t, st, msg) => {
     try {
       await send(t.sub, JSON.stringify(msg), { TTL: 6 * 3600, urgency: 'high' });
       sent++; st.lastSent = iso(); st.expired = false; st.lastError = null;
-      log(`대상 ${i + 1}: 알림 보냄 — ${msg.title}`);
       return true;
     } catch (e) {
       failed++;
       const gone = e.statusCode === 404 || e.statusCode === 410;
       st.lastError = `${e.statusCode || ''} ${gone ? '구독 만료' : (e.message || '').slice(0, 80)}`.trim();
       if (gone) st.expired = true;
-      log(`대상 ${i + 1}: 전송 실패 ${st.lastError}${gone ? ' — 앱에서 알림을 다시 켜고 PUSH_TARGETS를 새로 등록해야 함' : ''}`);
+      if (gone) expiredN++;
       return false;
     }
   };
@@ -126,16 +125,19 @@ export async function notifyTargets({ prevNotams, cur, stateText, targets, secre
     if (plan.msg) {
       // 보내지 못한 것은 처리 완료로 표시하지 않음 → 다음 회차에 다시 (중복은 허용, 누락은 없게)
       if (!(await deliver(i, t, st, plan.msg))) plan = Object.assign({}, plan, { handleKeys: plan.handleKeys.filter(k => !plan.hitKeys.includes(k)) });
-    } else log(`대상 ${i + 1}: 새 NOTAM 없음${plan.deferred ? ` (보류 ${plan.deferred}건)` : ''}`);
+    }
     for (const k of plan.handleKeys) handled.add(k);
     st.keys = [...handled].filter(k => curKeys.has(k));   // 현재 목록에 없는 키는 정리
     st.checked = iso();
-    status.push({ id, lastSent: st.lastSent || null, expired: !!st.expired, lastError: st.lastError || null, refs: (t.refs || []).length });
+    // 공개 파일(notams.json)에는 만료 여부만. 마지막 전송 시각·기준 개수는 암호화된 notified.json 에만 둠
+    // (저장소가 공개라 시간별 전송 여부를 모으면 기준 위치 범위를 좁힐 수 있음)
+    status.push({ id, expired: !!st.expired });
   }
   // 등록에서 빠진 대상 정리
   const ids = new Set(targets.map(targetId));
   for (const id of Object.keys(state.targets)) if (!ids.has(id)) delete state.targets[id];
   state.updated = iso();
-  log(`알림 ${sent}건 전송${failed ? `, 실패 ${failed}건` : ''}`);
+  // 보낸 건수는 찍지 않음: 대상이 하나면 '보냄/안 보냄'만으로 새 NOTAM 이 기준 근처인지 드러남
+  log(`알림 대상 ${targets.length}곳 확인${failed ? ` · 전송 실패 ${failed}건${expiredN ? `(구독 만료 ${expiredN} — 앱에서 알림을 다시 켜고 PUSH_TARGETS 갱신 필요)` : ''}` : ''}`);
   return { stateText: sealState(state, secret), push: { checked: state.updated, targets: status }, sent, failed, deferred };
 }
